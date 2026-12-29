@@ -13,6 +13,7 @@ import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Log;
 
@@ -24,8 +25,19 @@ import java.util.Locale;
 
 final class Reminders {
     static final String CHANNEL_ID = "tenggat-tugas";
+    static final String EXTRA_TASK_ID = "taskId";
+    static final String EXTRA_TASK_GROUP = "taskGroup";
+    static final String PREF_SCHEDULE = "reminderSchedule";
+    static final String SCHEDULE_30M = "30m";
+    static final String SCHEDULE_1H = "1h";
+    static final String SCHEDULE_3H_30M = "3h_30m";
+    static final String SCHEDULE_24H_30M = "24h_30m";
     static final Locale INDONESIAN = Locale.forLanguageTag("id-ID");
+
     private static final int NOTIFICATION_ID = 1;
+    private static final long MINUTE = 60 * 1000L;
+    private static final long HOUR = 60 * MINUTE;
+    private static final long DAY = 24 * HOUR;
     private static final DateTimeFormatter DEADLINE_FORMAT =
             DateTimeFormatter.ofPattern("EEE, d MMM yyyy · HH.mm", INDONESIAN);
 
@@ -35,10 +47,48 @@ final class Reminders {
         return DEADLINE_FORMAT.withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(deadline));
     }
 
+    static String getSchedule(Context context) {
+        String saved = context.getSharedPreferences("tenggat", Context.MODE_PRIVATE)
+                .getString(PREF_SCHEDULE, SCHEDULE_30M);
+        if (SCHEDULE_1H.equals(saved) || SCHEDULE_3H_30M.equals(saved)
+                || SCHEDULE_24H_30M.equals(saved) || SCHEDULE_30M.equals(saved)) {
+            return saved;
+        }
+        return SCHEDULE_30M;
+    }
+
+    static void setSchedule(Context context, String schedule) {
+        String safe = SCHEDULE_1H.equals(schedule) || SCHEDULE_3H_30M.equals(schedule)
+                || SCHEDULE_24H_30M.equals(schedule) ? schedule : SCHEDULE_30M;
+        context.getSharedPreferences("tenggat", Context.MODE_PRIVATE).edit()
+                .putString(PREF_SCHEDULE, safe).apply();
+    }
+
+    static long[] leadsFor(String schedule) {
+        if (SCHEDULE_1H.equals(schedule)) return new long[]{HOUR};
+        if (SCHEDULE_3H_30M.equals(schedule)) return new long[]{3 * HOUR, 30 * MINUTE};
+        if (SCHEDULE_24H_30M.equals(schedule)) return new long[]{DAY, 30 * MINUTE};
+        return new long[]{30 * MINUTE};
+    }
+
+    static String scheduleLabel(String schedule) {
+        if (SCHEDULE_1H.equals(schedule)) return "1j";
+        if (SCHEDULE_3H_30M.equals(schedule)) return "30m + 3j";
+        if (SCHEDULE_24H_30M.equals(schedule)) return "H-1 + 30m";
+        return "30m";
+    }
+
+    static String scheduleDescription(String schedule) {
+        if (SCHEDULE_1H.equals(schedule)) return "1 jam sebelum tenggat";
+        if (SCHEDULE_3H_30M.equals(schedule)) return "3 jam & 30 menit sebelum tenggat";
+        if (SCHEDULE_24H_30M.equals(schedule)) return "1 hari & 30 menit sebelum tenggat";
+        return "30 menit sebelum tenggat";
+    }
+
     static void createChannel(Context context) {
         NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "Pengingat tugas DueKu",
                 NotificationManager.IMPORTANCE_HIGH);
-        channel.setDescription("Pengingat 30 menit sebelum tenggat tugas kuliah");
+        channel.setDescription("Pengingat sebelum tenggat tugas kuliah");
         context.getSystemService(NotificationManager.class).createNotificationChannel(channel);
     }
 
@@ -82,6 +132,15 @@ final class Reminders {
                 || context.getSystemService(AlarmManager.class).canScheduleExactAlarms();
     }
 
+    static boolean ignoringBatteryOptimizations(Context context) {
+        PowerManager power = context.getSystemService(PowerManager.class);
+        return power != null && power.isIgnoringBatteryOptimizations(context.getPackageName());
+    }
+
+    static Intent batteryOptimizationSettings(Context context) {
+        return new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+    }
+
     static void refresh(Context context) {
         createChannel(context);
         AlarmManager alarms = context.getSystemService(AlarmManager.class);
@@ -90,6 +149,7 @@ final class Reminders {
         alarms.cancel(alarm);
         if (!notificationsAllowed(context)) return;
 
+        long[] leads = leadsFor(getSchedule(context));
         TaskStore store = new TaskStore(context);
         List<Task> tasks = store.read();
         long now = System.currentTimeMillis();
@@ -97,19 +157,20 @@ final class Reminders {
         boolean changed = false;
         for (int index = 0; index < tasks.size(); index++) {
             Task task = tasks.get(index);
-            if (!task.hasPendingReminder(now)) continue;
-            if (task.reminderTime() > now) {
-                next = Math.min(next, task.reminderTime());
-                continue;
+            long dueLead = task.nextDueLead(now, leads);
+            if (dueLead > 0) {
+                String detail = formatDeadline(task.deadline);
+                String course = CourseNames.get(context, task);
+                if (!course.isEmpty()) detail = course + " · " + detail;
+                if (task.group) detail = "Tugas kelompok · " + detail;
+                if (notify(context, task.id, task.group, "Tenggat segera · " + task.title, detail)) {
+                    task = task.withReminderSent(dueLead);
+                    tasks.set(index, task);
+                    changed = true;
+                }
             }
-            String detail = formatDeadline(task.deadline);
-            String course = CourseNames.get(context, task);
-            if (!course.isEmpty()) detail = course + " · " + detail;
-            if (task.group) detail = "Tugas kelompok · " + detail;
-            if (notify(context, task.id, "Tenggat segera · " + task.title, detail)) {
-                tasks.set(index, task.withReminderSent());
-                changed = true;
-            }
+            long scheduled = task.nextScheduledTime(now, leads);
+            if (scheduled < next) next = scheduled;
         }
         if (changed && !store.save(tasks)) {
             Log.w("Tenggat", "Status pengiriman pengingat tidak tersimpan");
@@ -128,18 +189,23 @@ final class Reminders {
 
     static boolean sendTest(Context context) {
         clearTaskNotification(context, "test");
-        return notify(context, "test", "Tes pengingat DueKu", "Notifikasi di perangkat ini sudah aktif.");
+        return notify(context, "test", false, "Tes pengingat DueKu",
+                "Notifikasi di perangkat ini sudah aktif.");
     }
 
     static void clearTaskNotification(Context context, String taskId) {
         context.getSystemService(NotificationManager.class).cancel(taskId, NOTIFICATION_ID);
     }
 
-    private static boolean notify(Context context, String tag, String title, String detail) {
+    private static boolean notify(Context context, String tag, boolean isGroup, String title, String detail) {
         if (!notificationsAllowed(context)) return false;
         Intent openApp = new Intent(context, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent open = PendingIntent.getActivity(context, 0, openApp, PendingIntent.FLAG_IMMUTABLE);
+        if (!"test".equals(tag)) {
+            openApp.putExtra(EXTRA_TASK_ID, tag).putExtra(EXTRA_TASK_GROUP, isGroup);
+        }
+        PendingIntent open = PendingIntent.getActivity(context, tag.hashCode(), openApp,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification notification = new Notification.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_reminder)
                 .setContentTitle(title)

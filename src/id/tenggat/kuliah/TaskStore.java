@@ -8,9 +8,14 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 final class TaskStore {
+    static final String DISMISSED_UMBY_KEY = "dismissedUmbyIds";
     private static final String TASKS_KEY = "tasks";
     private final SharedPreferences preferences;
 
@@ -24,9 +29,14 @@ final class TaskStore {
             List<Task> tasks = new ArrayList<>(saved.length());
             for (int index = 0; index < saved.length(); index++) {
                 JSONObject task = saved.getJSONObject(index);
+                long deadline = task.getLong("deadline");
+                long notifiedDeadline = task.optLong("notifiedDeadline", -1);
+                long defaultLead = notifiedDeadline == deadline ? 0L : Long.MAX_VALUE;
+                long notifiedLead = task.has("notifiedLead")
+                        ? task.optLong("notifiedLead", defaultLead) : defaultLead;
                 tasks.add(new Task(task.getString("id"), task.getString("title"),
-                        task.optString("course"), task.optString("notes"), task.getLong("deadline"),
-                        task.optBoolean("done"), task.optLong("notifiedDeadline", -1),
+                        task.optString("course"), task.optString("notes"), deadline,
+                        task.optBoolean("done"), notifiedDeadline, notifiedLead,
                         task.optBoolean("muted"), task.optBoolean("group")));
             }
             return tasks;
@@ -37,6 +47,16 @@ final class TaskStore {
 
     boolean save(List<Task> tasks) {
         return save(tasks, preferences.edit());
+    }
+
+    boolean save(List<Task> tasks, Set<String> dismissedIds) {
+        SharedPreferences.Editor changes = preferences.edit();
+        if (dismissedIds == null || dismissedIds.isEmpty()) {
+            changes.remove(DISMISSED_UMBY_KEY);
+        } else {
+            changes.putStringSet(DISMISSED_UMBY_KEY, new HashSet<>(dismissedIds));
+        }
+        return save(tasks, changes);
     }
 
     boolean save(List<Task> tasks, SharedPreferences.Editor changes) {
@@ -51,6 +71,7 @@ final class TaskStore {
                 entry.put("deadline", task.deadline);
                 entry.put("done", task.done);
                 entry.put("notifiedDeadline", task.notifiedDeadline);
+                entry.put("notifiedLead", task.notifiedLead);
                 entry.put("muted", task.muted);
                 entry.put("group", task.group);
                 saved.put(entry);
@@ -59,5 +80,31 @@ final class TaskStore {
             throw new IllegalStateException("Data tugas tidak dapat disiapkan", error);
         }
         return changes.putString(TASKS_KEY, saved.toString()).commit();
+    }
+
+    Set<String> readDismissedUmbyIds() {
+        Set<String> stored = preferences.getStringSet(DISMISSED_UMBY_KEY, Collections.<String>emptySet());
+        return stored == null ? new HashSet<String>() : new HashSet<>(stored);
+    }
+
+    boolean addDismissedUmbyIds(Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) return true;
+        Set<String> dismissed = readDismissedUmbyIds();
+        dismissed.addAll(ids);
+        return saveDismissedUmbyIds(dismissed);
+    }
+
+    boolean removeDismissedUmbyIds(Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) return true;
+        Set<String> dismissed = readDismissedUmbyIds();
+        dismissed.removeAll(ids);
+        return saveDismissedUmbyIds(dismissed);
+    }
+
+    boolean saveDismissedUmbyIds(Set<String> ids) {
+        SharedPreferences.Editor edit = preferences.edit();
+        if (ids == null || ids.isEmpty()) edit.remove(DISMISSED_UMBY_KEY);
+        else edit.putStringSet(DISMISSED_UMBY_KEY, new HashSet<>(ids));
+        return edit.commit();
     }
 }

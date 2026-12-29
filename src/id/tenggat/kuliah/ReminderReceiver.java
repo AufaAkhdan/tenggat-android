@@ -12,5 +12,10 @@ public final class ReminderReceiver extends BroadcastReceiver {
         } catch (IllegalStateException error) {
             Log.e("Tenggat", "Gagal memulihkan pengingat", error);
         }
+        try {
+            CalendarSync.ensureJob(context);
+        } catch (RuntimeException error) {
+            Log.e("Tenggat", "Gagal memulihkan jadwal kalender", error);
+        }
     }
 }

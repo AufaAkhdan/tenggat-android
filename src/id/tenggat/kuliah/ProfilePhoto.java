@@ -9,25 +9,58 @@ import android.graphics.Matrix;
 import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.AtomicFile;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 final class ProfilePhoto {
+    interface Callback {
+        void onLoaded(Bitmap bitmap);
+    }
+
     private static final int AVATAR_SIZE = 384;
     private static final int MAX_DECODE_SIZE = AVATAR_SIZE * 2;
     private static final Object FILE_LOCK = new Object();
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final ExecutorService LOADER = Executors.newSingleThreadExecutor();
+    private static volatile Bitmap cached;
+    private static volatile boolean cacheLoaded;
 
     private ProfilePhoto() {}
+
+    static Bitmap peekCached() {
+        return cached;
+    }
+
+    static void loadAsync(Context context, Callback callback) {
+        if (cacheLoaded) {
+            callback.onLoaded(cached);
+            return;
+        }
+        Context app = context.getApplicationContext();
+        LOADER.execute(() -> {
+            Bitmap loaded = read(app);
+            MAIN.post(() -> callback.onLoaded(loaded));
+        });
+    }
 
     static Bitmap read(Context context) {
         synchronized (FILE_LOCK) {
             try (InputStream input = file(context).openRead()) {
-                return BitmapFactory.decodeStream(input);
+                Bitmap bitmap = BitmapFactory.decodeStream(input);
+                cached = bitmap;
+                cacheLoaded = true;
+                return bitmap;
             } catch (IOException ignored) {
+                cached = null;
+                cacheLoaded = true;
                 return null;
             }
         }
@@ -50,6 +83,8 @@ final class ProfilePhoto {
                     throw new IOException("Foto profil tidak dapat disimpan.");
                 }
                 destination.finishWrite(output);
+                cached = avatar;
+                cacheLoaded = true;
             } catch (IOException | RuntimeException error) {
                 destination.failWrite(output);
                 throw error;
@@ -62,6 +97,8 @@ final class ProfilePhoto {
             AtomicFile photo = file(context);
             photo.delete();
             if (photo.getBaseFile().exists()) throw new IOException("Foto profil tidak dapat dihapus.");
+            cached = null;
+            cacheLoaded = true;
         }
     }
 

@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -79,7 +80,8 @@ final class CalendarSync {
         List<Task> previous = store.read();
         List<Task> remaining = new ArrayList<>(previous);
         remaining.removeIf(Task::fromUmbyCalendar);
-        SharedPreferences.Editor settings = preferences(context).edit().remove(LINK).remove(STATUS).remove(LAST_SYNC);
+        SharedPreferences.Editor settings = preferences(context).edit()
+                .remove(LINK).remove(STATUS).remove(LAST_SYNC).remove(TaskStore.DISMISSED_UMBY_KEY);
         if (!store.save(remaining, settings)) return false;
         context.getSystemService(JobScheduler.class).cancel(JOB_ID);
         cancelActive();
@@ -155,9 +157,13 @@ final class CalendarSync {
         long now = System.currentTimeMillis();
         TaskStore store = new TaskStore(context);
         List<Task> previous = store.read();
-        List<Task> updated = MoodleCalendar.merge(previous, incoming, now);
+        Set<String> dismissed = store.readDismissedUmbyIds();
+        List<Task> updated = MoodleCalendar.merge(previous, incoming, now, dismissed);
+        dismissed.retainAll(incoming.keySet());
         SharedPreferences.Editor changes = settings.edit()
                 .putLong(LAST_SYNC, now).remove(STATUS);
+        if (dismissed.isEmpty()) changes.remove(TaskStore.DISMISSED_UMBY_KEY);
+        else changes.putStringSet(TaskStore.DISMISSED_UMBY_KEY, dismissed);
         if (!store.save(updated, changes)) throw new IllegalStateException("Gagal menyimpan kalender.");
 
         Map<String, Long> deadlines = new HashMap<>();

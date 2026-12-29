@@ -10,11 +10,13 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.ResolverStyle;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 final class MoodleCalendar {
@@ -81,6 +83,11 @@ final class MoodleCalendar {
     }
 
     static List<Task> merge(List<Task> existing, Map<String, Task> calendar, long now) {
+        return merge(existing, calendar, now, Collections.<String>emptySet());
+    }
+
+    static List<Task> merge(List<Task> existing, Map<String, Task> calendar, long now,
+            Set<String> dismissedIds) {
         Map<String, Task> remaining = new LinkedHashMap<>(calendar);
         List<Task> result = new ArrayList<>();
         for (Task previous : existing) {
@@ -91,14 +98,17 @@ final class MoodleCalendar {
             Task latest = remaining.remove(previous.id);
             if (latest != null) {
                 boolean sameDeadline = latest.deadline == previous.deadline;
-                result.add(new Task(previous.id, latest.title, latest.course, "", latest.deadline,
-                        previous.done, sameDeadline ? previous.notifiedDeadline : -1, previous.muted,
-                        previous.group));
+                result.add(new Task(previous.id, latest.title, latest.course, previous.notes,
+                        latest.deadline, previous.done,
+                        sameDeadline ? previous.notifiedDeadline : -1,
+                        sameDeadline ? previous.notifiedLead : Long.MAX_VALUE,
+                        previous.muted, previous.group));
             } else if (previous.deadline <= now) {
                 result.add(previous);
             }
         }
         for (Task added : remaining.values()) {
+            if (dismissedIds != null && dismissedIds.contains(added.id)) continue;
             if (added.deadline > now) result.add(added);
         }
         return result;

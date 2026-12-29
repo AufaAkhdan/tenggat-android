@@ -26,7 +26,8 @@ final class TaskStore {
                 JSONObject task = saved.getJSONObject(index);
                 tasks.add(new Task(task.getString("id"), task.getString("title"),
                         task.optString("course"), task.optString("notes"), task.getLong("deadline"),
-                        task.optBoolean("done"), task.optLong("notifiedDeadline", -1), task.optBoolean("muted")));
+                        task.optBoolean("done"), task.optLong("notifiedDeadline", -1),
+                        task.optBoolean("muted"), task.optBoolean("group")));
             }
             return tasks;
         } catch (JSONException error) {
@@ -51,6 +52,7 @@ final class TaskStore {
                 entry.put("done", task.done);
                 entry.put("notifiedDeadline", task.notifiedDeadline);
                 entry.put("muted", task.muted);
+                entry.put("group", task.group);
                 saved.put(entry);
             }
         } catch (JSONException error) {

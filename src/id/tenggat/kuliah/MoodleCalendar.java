@@ -92,7 +92,8 @@ final class MoodleCalendar {
             if (latest != null) {
                 boolean sameDeadline = latest.deadline == previous.deadline;
                 result.add(new Task(previous.id, latest.title, latest.course, "", latest.deadline,
-                        previous.done, sameDeadline ? previous.notifiedDeadline : -1, previous.muted));
+                        previous.done, sameDeadline ? previous.notifiedDeadline : -1, previous.muted,
+                        previous.group));
             } else if (previous.deadline <= now) {
                 result.add(previous);
             }

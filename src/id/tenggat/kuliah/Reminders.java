@@ -36,7 +36,7 @@ final class Reminders {
     }
 
     static void createChannel(Context context) {
-        NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "Tenggat tugas",
+        NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "Pengingat tugas DueKu",
                 NotificationManager.IMPORTANCE_HIGH);
         channel.setDescription("Pengingat 30 menit sebelum tenggat tugas kuliah");
         context.getSystemService(NotificationManager.class).createNotificationChannel(channel);
@@ -105,6 +105,7 @@ final class Reminders {
             String detail = formatDeadline(task.deadline);
             String course = CourseNames.get(context, task);
             if (!course.isEmpty()) detail = course + " · " + detail;
+            if (task.group) detail = "Tugas kelompok · " + detail;
             if (notify(context, task.id, "Tenggat segera · " + task.title, detail)) {
                 tasks.set(index, task.withReminderSent());
                 changed = true;
@@ -127,7 +128,7 @@ final class Reminders {
 
     static boolean sendTest(Context context) {
         clearTaskNotification(context, "test");
-        return notify(context, "test", "Tes pengingat Tenggat", "Notifikasi di perangkat ini sudah aktif.");
+        return notify(context, "test", "Tes pengingat DueKu", "Notifikasi di perangkat ini sudah aktif.");
     }
 
     static void clearTaskNotification(Context context, String taskId) {

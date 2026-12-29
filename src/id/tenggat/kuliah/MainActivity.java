@@ -6,9 +6,11 @@ import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.app.TimePickerDialog;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -17,6 +19,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -25,11 +28,13 @@ import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.IOException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -41,6 +46,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.UnaryOperator;
 
 public final class MainActivity extends Activity {
     private static final int BACKGROUND = 0xFF11141B;
@@ -52,16 +60,20 @@ public final class MainActivity extends Activity {
     private static final int INK = 0xFF171E0D;
     private static final int WARNING = 0xFFFFC48A;
     private static final int REQUEST_NOTIFICATIONS = 1;
+    private static final int REQUEST_PROFILE_PHOTO = 2;
     private static final int ALL = 0;
     private static final int OPEN = 1;
     private static final int DONE = 2;
     private static final String PROFILE_NAME = "profileName";
     private static final String PROFILE_NIM = "profileNim";
     private static final String PROFILE_PROGRAM = "profileProgram";
+    private static final String PROFILE_PHOTO_REVISION = "profilePhotoRevision";
+    private static final ExecutorService PROFILE_PHOTO_IO = Executors.newSingleThreadExecutor();
     private static final DateTimeFormatter TODAY =
             DateTimeFormatter.ofPattern("EEEE, d MMMM", Reminders.INDONESIAN);
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable profilePhotoUpdate = this::renderProfile;
     private final Map<TextView, Task> statusLabels = new LinkedHashMap<>();
     private final Map<TextView, Task> courseLabels = new LinkedHashMap<>();
     private final Runnable courseUpdate = () -> {
@@ -89,6 +101,8 @@ public final class MainActivity extends Activity {
         if (CalendarSync.LINK.equals(key) || CalendarSync.STATUS.equals(key) || CalendarSync.LAST_SYNC.equals(key)) {
             handler.removeCallbacks(calendarUpdate);
             handler.post(calendarUpdate);
+        } else if (PROFILE_PHOTO_REVISION.equals(key)) {
+            handler.post(profilePhotoUpdate);
         }
     };
     private final Runnable clock = new Runnable() {
@@ -104,6 +118,14 @@ public final class MainActivity extends Activity {
     private LinearLayout calendarPanel;
     private TextView dateLabel;
     private TextView profileGreeting;
+    private TextView profileButton;
+    private ImageView profileAvatar;
+    private ImageView profilePhotoPreview;
+    private TextView profilePhotoChoose;
+    private TextView profilePhotoRemove;
+    private TextView personalTab;
+    private TextView groupTab;
+    private TextView nextHeading;
     private TextView nextTitle;
     private TextView nextCourse;
     private TextView nextTime;
@@ -111,11 +133,16 @@ public final class MainActivity extends Activity {
     private TextView addTask;
     private final TextView[] filterButtons = new TextView[3];
     private int filter = ALL;
+    private boolean showGroups;
+    private boolean profilePhotoBusy;
     private boolean storageReadable = true;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        if (state != null) filter = state.getInt("filter", ALL);
+        if (state != null) {
+            filter = state.getInt("filter", ALL);
+            showGroups = state.getBoolean("showGroups");
+        }
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         store = new TaskStore(this);
 
@@ -137,19 +164,36 @@ public final class MainActivity extends Activity {
         page.addView(dateLabel);
         LinearLayout header = row();
         header.setGravity(Gravity.CENTER_VERTICAL);
-        addWeighted(header, label("Tenggat", 38, TEXT, true), 0);
+        addWeighted(header, label(getString(R.string.app_name), 38, TEXT, true), 0);
         TextView soundButton = button("Nada", false, this::openReminderSound);
         soundButton.setContentDescription("Pilih nada pengingat");
         addHeaderButton(header, soundButton);
-        addHeaderButton(header, button("Profil", false, this::openProfile));
+        profileButton = button("Profil", false, this::openProfile);
+        addHeaderButton(header, profileButton);
+        profileAvatar = avatarView();
+        profileAvatar.setContentDescription("Buka profil DueKu");
+        profileAvatar.setOnClickListener(view -> openProfile());
+        profileAvatar.setFocusable(true);
+        LinearLayout.LayoutParams avatarSize = new LinearLayout.LayoutParams(dp(48), dp(48));
+        avatarSize.setMarginStart(dp(8));
+        header.addView(profileAvatar, avatarSize);
+        profileAvatar.setVisibility(View.GONE);
         add(page, header, 4);
         profileGreeting = label("", 15, MUTED, false);
         add(page, profileGreeting, 3);
         addTask = button("+ Tambah tugas", true, () -> openEditor(null));
         add(page, addTask, 20);
 
+        LinearLayout sections = row();
+        personalTab = button("Tugas pribadi", false, () -> selectSection(false));
+        groupTab = button("Tugas kelompok", false, () -> selectSection(true));
+        addWeighted(sections, personalTab, 0);
+        addWeighted(sections, groupTab, 7);
+        add(page, sections, 12);
+
         LinearLayout upcoming = panel(0xFF26321E);
-        upcoming.addView(label("Tenggat terdekat", 13, LIME, true));
+        nextHeading = label("", 13, LIME, true);
+        upcoming.addView(nextHeading);
         nextTitle = label("", 23, TEXT, true);
         nextCourse = label("", 15, MUTED, false);
         nextTime = label("", 15, LIME, false);
@@ -200,11 +244,13 @@ public final class MainActivity extends Activity {
         CourseNames.preferences(this).unregisterOnSharedPreferenceChangeListener(courseNamesListener);
         handler.removeCallbacks(calendarUpdate);
         handler.removeCallbacks(courseUpdate);
+        handler.removeCallbacks(profilePhotoUpdate);
         super.onPause();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putInt("filter", filter);
+        state.putBoolean("showGroups", showGroups);
         super.onSaveInstanceState(state);
     }
 
@@ -216,6 +262,17 @@ public final class MainActivity extends Activity {
             renderTasks();
             renderSettings();
         }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != REQUEST_PROFILE_PHOTO || result != RESULT_OK) return;
+        Uri photo = data == null ? null : data.getData();
+        if (photo == null || !"content".equals(photo.getScheme())) {
+            show("Foto tidak dapat dibuka. Pilih foto lain.");
+            return;
+        }
+        changeProfilePhoto(photo);
     }
 
     private SharedPreferences preferences() {
@@ -232,10 +289,22 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void selectSection(boolean group) {
+        if (showGroups == group) return;
+        showGroups = group;
+        filter = ALL;
+        renderTasks();
+    }
+
     private void renderTasks() {
         addTask.setEnabled(storageReadable);
-        long active = tasks.stream().filter(task -> !task.done).count();
-        taskCount.setText("Tugas · " + active + " aktif");
+        addTask.setText(showGroups ? "+ Tambah tugas kelompok" : "+ Tambah tugas");
+        styleButton(personalTab, !showGroups);
+        styleButton(groupTab, showGroups);
+        personalTab.setSelected(!showGroups);
+        groupTab.setSelected(showGroups);
+        long active = tasks.stream().filter(task -> task.group == showGroups && !task.done).count();
+        taskCount.setText((showGroups ? "Kelompok" : "Pribadi") + " · " + active + " aktif");
         for (int index = 0; index < filterButtons.length; index++) {
             TextView view = filterButtons[index];
             styleButton(view, index == filter);
@@ -250,6 +319,7 @@ public final class MainActivity extends Activity {
             return;
         }
         List<Task> sorted = new ArrayList<>(tasks);
+        sorted.removeIf(task -> task.group != showGroups);
         sorted.sort(Comparator.comparing((Task task) -> task.done).thenComparingLong(task -> task.deadline));
         for (Task task : sorted) {
             if ((filter == OPEN && task.done) || (filter == DONE && !task.done)) continue;
@@ -257,7 +327,7 @@ public final class MainActivity extends Activity {
         }
         if (rows.getChildCount() == 0) {
             String empty = filter == DONE ? "Belum ada tugas selesai" : "Belum ada tugas aktif";
-            if (filter == ALL) empty = "Belum ada tugas";
+            if (filter == ALL) empty = showGroups ? "Belum ada tugas kelompok" : "Belum ada tugas pribadi";
             LinearLayout card = panel(SURFACE);
             card.addView(label(empty, 16, MUTED, false));
             rows.addView(card);
@@ -288,32 +358,30 @@ public final class MainActivity extends Activity {
         if (!task.notes.isEmpty()) add(card, label(task.notes, 14, TEXT, false), 7);
 
         LinearLayout actions = row();
+        addWeighted(actions, button(task.done ? "Buka lagi" : "Selesai", false,
+                () -> updateTask(task.id, current -> current.withDone(!current.done))), 0);
+        TextView groupAction = button(task.group ? "Jadikan pribadi" : "Tugas kelompok", false,
+                () -> updateTask(task.id, current -> current.withGroup(!current.group)));
         if (task.fromUmbyCalendar()) {
-            addWeighted(actions, button(task.done ? "Buka lagi" : "Selesai", false,
-                    () -> updateImportedTask(task.id, false)), 0);
             addWeighted(actions, button(task.muted ? "Aktifkan alarm" : "Bisukan alarm", false,
-                    () -> updateImportedTask(task.id, true)), 7);
+                    () -> updateTask(task.id, current -> current.withMuted(!current.muted))), 7);
+            addWeighted(actions, groupAction, 7);
             add(card, actions, 12);
             return card;
         }
-        TextView done = button(task.done ? "Buka lagi" : "Selesai", false, () -> {
-            if (changeTask(task.withDone(!task.done), false, !task.done)) {
-                Toast.makeText(this, task.done ? "Tugas dibuka lagi" : "Tugas ditandai selesai",
-                        Toast.LENGTH_SHORT).show();
-            }
-        });
-        addWeighted(actions, done, 0);
         addWeighted(actions, button("Edit", false, () -> openEditor(task)), 7);
         addWeighted(actions, button("Hapus", false, () -> confirmDelete(task)), 7);
         add(card, actions, 12);
+        add(card, groupAction, 7);
         return card;
     }
 
     private void updateTime() {
         long now = System.currentTimeMillis();
         dateLabel.setText(TODAY.format(ZonedDateTime.now()));
-        Task next = tasks.stream().filter(task -> !task.done && task.deadline > now)
+        Task next = tasks.stream().filter(task -> task.group == showGroups && !task.done && task.deadline > now)
                 .min(Comparator.comparingLong(task -> task.deadline)).orElse(null);
+        nextHeading.setText(showGroups ? "Tenggat kelompok terdekat" : "Tenggat pribadi terdekat");
         nextTitle.setText(next == null ? "Belum ada tenggat mendatang" : next.title);
         String course = next == null ? "" : courseLabel(next);
         nextCourse.setText(course);
@@ -386,12 +454,35 @@ public final class MainActivity extends Activity {
     private void renderProfile() {
         String name = preferences().getString(PROFILE_NAME, "");
         profileGreeting.setText(name.isEmpty() ? "Pengingat tugas kuliah" : "Halo, " + name);
+        Bitmap photo = ProfilePhoto.read(this);
+        profileAvatar.setImageBitmap(photo);
+        profileAvatar.setVisibility(photo == null ? View.GONE : View.VISIBLE);
+        profileButton.setVisibility(photo == null ? View.VISIBLE : View.GONE);
+        if (profilePhotoPreview != null) {
+            profilePhotoPreview.setImageBitmap(photo);
+            profilePhotoPreview.setVisibility(photo == null ? View.GONE : View.VISIBLE);
+            profilePhotoChoose.setText(profilePhotoBusy ? "Memproses foto…" : photo == null ? "Pilih foto" : "Ganti foto");
+            profilePhotoChoose.setEnabled(!profilePhotoBusy);
+            profilePhotoRemove.setEnabled(!profilePhotoBusy);
+            profilePhotoRemove.setVisibility(photo == null ? View.GONE : View.VISIBLE);
+        }
     }
 
     private void openProfile() {
         SharedPreferences profile = preferences();
         LinearLayout fields = column();
         fields.setPadding(dp(22), dp(6), dp(22), dp(8));
+        profilePhotoPreview = avatarView();
+        profilePhotoPreview.setContentDescription("Foto profil saat ini");
+        LinearLayout.LayoutParams previewSize = new LinearLayout.LayoutParams(dp(80), dp(80));
+        previewSize.gravity = Gravity.CENTER_HORIZONTAL;
+        fields.addView(profilePhotoPreview, previewSize);
+        LinearLayout photoActions = row();
+        profilePhotoChoose = button("Pilih foto", false, this::pickProfilePhoto);
+        profilePhotoRemove = button("Hapus foto", false, () -> changeProfilePhoto(null));
+        addWeighted(photoActions, profilePhotoChoose, 0);
+        addWeighted(photoActions, profilePhotoRemove, 7);
+        add(fields, photoActions, 10);
         EditText name = field(fields, "Nama", profile.getString(PROFILE_NAME, ""), 80, false);
         EditText nim = field(fields, "NIM (opsional)", profile.getString(PROFILE_NIM, ""), 24, false);
         nim.setInputType(InputType.TYPE_CLASS_NUMBER);
@@ -401,6 +492,11 @@ public final class MainActivity extends Activity {
         scroll.addView(fields);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Profil")
                 .setView(scroll).setNegativeButton("Batal", null).setPositiveButton("Simpan", null).create();
+        dialog.setOnDismissListener(ignored -> {
+            profilePhotoPreview = null;
+            profilePhotoChoose = null;
+            profilePhotoRemove = null;
+        });
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
                 .setOnClickListener(view -> {
                     boolean saved = profile.edit()
@@ -415,6 +511,62 @@ public final class MainActivity extends Activity {
                     renderProfile();
                 }));
         dialog.show();
+        renderProfile();
+    }
+
+    private ImageView avatarView() {
+        ImageView avatar = new ImageView(this);
+        avatar.setBackground(surface(SURFACE, 80, BORDER));
+        avatar.setClipToOutline(true);
+        avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        return avatar;
+    }
+
+    private void pickProfilePhoto() {
+        if (profilePhotoBusy) return;
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                startActivityForResult(new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*"),
+                        REQUEST_PROFILE_PHOTO);
+                return;
+            } catch (ActivityNotFoundException ignored) {
+                // The document picker is available on older Android versions and other devices.
+            }
+        }
+        Intent source = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("image/*");
+        try {
+            startActivityForResult(source, REQUEST_PROFILE_PHOTO);
+        } catch (ActivityNotFoundException error) {
+            show("Pemilih foto tidak tersedia di perangkat ini.");
+        }
+    }
+
+    private void changeProfilePhoto(Uri photo) {
+        if (profilePhotoBusy) return;
+        profilePhotoBusy = true;
+        renderProfile();
+        Context app = getApplicationContext();
+        PROFILE_PHOTO_IO.execute(() -> {
+            boolean saved = false;
+            try {
+                if (photo == null) ProfilePhoto.remove(app);
+                else ProfilePhoto.save(app, photo);
+                saved = true;
+            } catch (IOException | IllegalArgumentException | SecurityException ignored) {
+                // Keep the previous photo if the selected image cannot be read or saved.
+            }
+            if (saved) app.getSharedPreferences("tenggat", MODE_PRIVATE).edit()
+                    .putLong(PROFILE_PHOTO_REVISION, System.nanoTime()).apply();
+            boolean done = saved;
+            handler.post(() -> {
+                if (isDestroyed()) return;
+                profilePhotoBusy = false;
+                renderProfile();
+                if (done) show(photo == null ? "Foto profil dihapus." : "Foto profil disimpan.");
+                else show(photo == null ? "Foto belum bisa dihapus." : "Foto belum bisa disimpan. Coba gambar lain.");
+            });
+        });
     }
 
     private void renderCalendar() {
@@ -479,7 +631,7 @@ public final class MainActivity extends Activity {
 
     private void confirmDisconnectCalendar() {
         new AlertDialog.Builder(this).setTitle("Putuskan kalender?")
-                .setMessage("Tugas hasil sinkronisasi akan dihapus dari Tenggat.")
+                .setMessage("Tugas hasil sinkronisasi akan dihapus dari DueKu.")
                 .setNegativeButton("Batal", null).setPositiveButton("Putuskan", (dialog, which) -> {
                     try {
                         if (!CalendarSync.disconnect(this)) show("Kalender belum bisa diputuskan. Coba lagi.");
@@ -489,13 +641,13 @@ public final class MainActivity extends Activity {
                 }).show();
     }
 
-    private void updateImportedTask(String id, boolean changeMute) {
+    private void updateTask(String id, UnaryOperator<Task> change) {
         try {
             List<Task> current = store.read();
             for (int index = 0; index < current.size(); index++) {
                 Task task = current.get(index);
                 if (!task.id.equals(id)) continue;
-                Task updated = changeMute ? task.withMuted(!task.muted) : task.withDone(!task.done);
+                Task updated = change.apply(task);
                 current.set(index, updated);
                 if (!store.save(current)) {
                     show("Perubahan belum tersimpan. Coba lagi.");
@@ -505,6 +657,11 @@ public final class MainActivity extends Activity {
                 refreshReminders();
                 renderTasks();
                 renderCalendar();
+                if (updated.group != task.group) {
+                    show(updated.group ? "Dipindahkan ke tugas kelompok." : "Dipindahkan ke tugas pribadi.");
+                } else if (updated.done != task.done) {
+                    show(updated.done ? "Tugas ditandai selesai." : "Tugas dibuka lagi.");
+                }
                 return;
             }
             tasks = current;
@@ -569,7 +726,7 @@ public final class MainActivity extends Activity {
         try {
             startActivity(intent);
         } catch (ActivityNotFoundException error) {
-            show("Buka izin Tenggat di Setelan Android.");
+            show("Buka izin DueKu di Setelan Android.");
         }
     }
 
@@ -589,7 +746,7 @@ public final class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(fields);
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(task == null ? "Tambah tugas" : "Edit tugas")
+                .setTitle(task == null ? (showGroups ? "Tambah tugas kelompok" : "Tambah tugas") : "Edit tugas")
                 .setView(scroll).setNegativeButton("Batal", null).setPositiveButton("Simpan", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String name = title.getText().toString().trim();
@@ -605,7 +762,8 @@ public final class MainActivity extends Activity {
             }
             Task updated = new Task(task == null ? UUID.randomUUID().toString() : task.id,
                     name, course.getText().toString().trim(), notes.getText().toString().trim(),
-                    deadline[0], task != null && task.done, newDeadline ? -1 : task.notifiedDeadline);
+                    deadline[0], task != null && task.done, newDeadline ? -1 : task.notifiedDeadline,
+                    task != null && task.muted, task == null ? showGroups : task.group);
             if (changeTask(updated, false, newDeadline && task != null)) {
                 dialog.dismiss();
                 if (task == null && filter == DONE) {
@@ -653,7 +811,7 @@ public final class MainActivity extends Activity {
                 Task current = changed.get(position);
                 long notified = current.deadline == replacement.deadline ? current.notifiedDeadline : -1;
                 changed.set(position, new Task(replacement.id, replacement.title, replacement.course,
-                        replacement.notes, replacement.deadline, replacement.done, notified));
+                        replacement.notes, replacement.deadline, current.done, notified, current.muted, current.group));
             } else if (!delete) {
                 changed.add(replacement);
             }

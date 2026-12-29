@@ -47,7 +47,7 @@ try {
     $resources = Join-Path $work 'resources.zip'
     $unsigned = Join-Path $work 'unsigned.apk'
     $aligned = Join-Path $work 'aligned.apk'
-    $signed = Join-Path $work 'Tenggat.apk'
+    $signed = Join-Path $work 'DueKu.apk'
     $classJar = Join-Path $work 'classes.jar'
     $keystore = Join-Path $build 'tenggat-development.p12'
 
@@ -73,8 +73,8 @@ try {
     Invoke-BuildTool $java @('-jar', $signer, 'sign', '--ks', $keystore, '--ks-pass', 'pass:android',
         '--ks-key-alias', 'tenggat-development', '--out', $signed, $aligned)
     Invoke-BuildTool $java @('-jar', $signer, 'verify', '--verbose', $signed)
-    Copy-Item -LiteralPath $signed -Destination (Join-Path $build 'Tenggat.apk') -Force
-    Get-Item -LiteralPath (Join-Path $build 'Tenggat.apk')
+    Copy-Item -LiteralPath $signed -Destination (Join-Path $build 'DueKu.apk') -Force
+    Get-Item -LiteralPath (Join-Path $build 'DueKu.apk')
 } finally {
     $resolvedWork = (Resolve-Path -LiteralPath $work).Path
     if ((Split-Path -Parent $resolvedWork) -eq $build -and (Split-Path -Leaf $resolvedWork) -like 'work-*') {

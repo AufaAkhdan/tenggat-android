@@ -12,6 +12,7 @@ final class Task {
     final boolean done;
     final long notifiedDeadline;
     final boolean muted;
+    final boolean group;
 
     Task(String id, String title, String course, String notes, long deadline,
             boolean done, long notifiedDeadline) {
@@ -20,6 +21,11 @@ final class Task {
 
     Task(String id, String title, String course, String notes, long deadline,
             boolean done, long notifiedDeadline, boolean muted) {
+        this(id, title, course, notes, deadline, done, notifiedDeadline, muted, false);
+    }
+
+    Task(String id, String title, String course, String notes, long deadline,
+            boolean done, long notifiedDeadline, boolean muted, boolean group) {
         this.id = id;
         this.title = title;
         this.course = course;
@@ -28,18 +34,23 @@ final class Task {
         this.done = done;
         this.notifiedDeadline = notifiedDeadline;
         this.muted = muted;
+        this.group = group;
     }
 
     Task withDone(boolean value) {
-        return new Task(id, title, course, notes, deadline, value, notifiedDeadline, muted);
+        return new Task(id, title, course, notes, deadline, value, notifiedDeadline, muted, group);
     }
 
     Task withMuted(boolean value) {
-        return new Task(id, title, course, notes, deadline, done, notifiedDeadline, value);
+        return new Task(id, title, course, notes, deadline, done, notifiedDeadline, value, group);
+    }
+
+    Task withGroup(boolean value) {
+        return new Task(id, title, course, notes, deadline, done, notifiedDeadline, muted, value);
     }
 
     Task withReminderSent() {
-        return new Task(id, title, course, notes, deadline, done, deadline, muted);
+        return new Task(id, title, course, notes, deadline, done, deadline, muted, group);
     }
 
     boolean hasPendingReminder(long now) {

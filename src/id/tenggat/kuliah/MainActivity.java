@@ -55,11 +55,25 @@ public final class MainActivity extends Activity {
     private static final int ALL = 0;
     private static final int OPEN = 1;
     private static final int DONE = 2;
+    private static final String PROFILE_NAME = "profileName";
+    private static final String PROFILE_NIM = "profileNim";
+    private static final String PROFILE_PROGRAM = "profileProgram";
     private static final DateTimeFormatter TODAY =
             DateTimeFormatter.ofPattern("EEEE, d MMMM", Reminders.INDONESIAN);
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Map<TextView, Task> statusLabels = new LinkedHashMap<>();
+    private final Map<TextView, Task> courseLabels = new LinkedHashMap<>();
+    private final Runnable courseUpdate = () -> {
+        for (Map.Entry<TextView, Task> entry : courseLabels.entrySet()) {
+            entry.getKey().setText(courseLabel(entry.getValue()));
+        }
+        updateTime();
+    };
+    private final SharedPreferences.OnSharedPreferenceChangeListener courseNamesListener = (preferences, key) -> {
+        handler.removeCallbacks(courseUpdate);
+        handler.post(courseUpdate);
+    };
     private final Runnable calendarUpdate = () -> {
         try {
             tasks = this.store.read();
@@ -69,6 +83,7 @@ public final class MainActivity extends Activity {
         }
         renderTasks();
         renderCalendar();
+        CourseNames.resolve(this, this.tasks);
     };
     private final SharedPreferences.OnSharedPreferenceChangeListener calendarListener = (preferences, key) -> {
         if (CalendarSync.LINK.equals(key) || CalendarSync.STATUS.equals(key) || CalendarSync.LAST_SYNC.equals(key)) {
@@ -88,7 +103,9 @@ public final class MainActivity extends Activity {
     private LinearLayout settings;
     private LinearLayout calendarPanel;
     private TextView dateLabel;
+    private TextView profileGreeting;
     private TextView nextTitle;
+    private TextView nextCourse;
     private TextView nextTime;
     private TextView taskCount;
     private TextView addTask;
@@ -118,16 +135,26 @@ public final class MainActivity extends Activity {
 
         dateLabel = label("", 13, MUTED, false);
         page.addView(dateLabel);
-        add(page, label("Tenggat", 38, TEXT, true), 4);
-        add(page, label("Pengingat tugas kuliah", 15, MUTED, false), 3);
+        LinearLayout header = row();
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        addWeighted(header, label("Tenggat", 38, TEXT, true), 0);
+        TextView soundButton = button("Nada", false, this::openReminderSound);
+        soundButton.setContentDescription("Pilih nada pengingat");
+        addHeaderButton(header, soundButton);
+        addHeaderButton(header, button("Profil", false, this::openProfile));
+        add(page, header, 4);
+        profileGreeting = label("", 15, MUTED, false);
+        add(page, profileGreeting, 3);
         addTask = button("+ Tambah tugas", true, () -> openEditor(null));
         add(page, addTask, 20);
 
         LinearLayout upcoming = panel(0xFF26321E);
         upcoming.addView(label("Tenggat terdekat", 13, LIME, true));
         nextTitle = label("", 23, TEXT, true);
+        nextCourse = label("", 15, MUTED, false);
         nextTime = label("", 15, LIME, false);
         add(upcoming, nextTitle, 6);
+        add(upcoming, nextCourse, 4);
         add(upcoming, nextTime, 5);
         add(page, upcoming, 14);
 
@@ -155,11 +182,14 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         preferences().registerOnSharedPreferenceChangeListener(calendarListener);
+        CourseNames.preferences(this).registerOnSharedPreferenceChangeListener(courseNamesListener);
         CalendarSync.ensureJob(this);
         refreshReminders();
+        CourseNames.resolve(this, tasks);
         renderTasks();
         renderCalendar();
         renderSettings();
+        renderProfile();
         handler.removeCallbacks(clock);
         handler.post(clock);
     }
@@ -167,7 +197,9 @@ public final class MainActivity extends Activity {
     @Override protected void onPause() {
         handler.removeCallbacks(clock);
         preferences().unregisterOnSharedPreferenceChangeListener(calendarListener);
+        CourseNames.preferences(this).unregisterOnSharedPreferenceChangeListener(courseNamesListener);
         handler.removeCallbacks(calendarUpdate);
+        handler.removeCallbacks(courseUpdate);
         super.onPause();
     }
 
@@ -210,6 +242,7 @@ public final class MainActivity extends Activity {
             view.setSelected(index == filter);
         }
         statusLabels.clear();
+        courseLabels.clear();
         rows.removeAllViews();
         if (!storageReadable) {
             add(rows, label("Data tugas tidak dapat dibaca. Coba buka ulang aplikasi.", 15, WARNING, false), 8);
@@ -238,9 +271,19 @@ public final class MainActivity extends Activity {
         statusLabels.put(status, task);
         card.addView(status);
         add(card, label(task.title, 21, TEXT, true), 5);
-        String course = task.course;
-        if (task.fromUmbyCalendar()) course = course.isEmpty() ? "Kalender UMBY" : course + " · Kalender UMBY";
-        if (!course.isEmpty()) add(card, label(course, 14, MUTED, false), 4);
+        if (task.fromUmbyCalendar()) {
+            LinearLayout courseRow = row();
+            courseRow.setGravity(Gravity.CENTER_VERTICAL);
+            TextView name = label(courseLabel(task), 15, MUTED, false);
+            courseLabels.put(name, task);
+            addWeighted(courseRow, name, 0);
+            TextView editCourse = button("Ubah", false, () -> openCourseName(task));
+            editCourse.setContentDescription("Ubah nama mata kuliah untuk " + task.title);
+            addHeaderButton(courseRow, editCourse);
+            add(card, courseRow, 4);
+        } else if (!task.course.isEmpty()) {
+            add(card, label(task.course, 15, MUTED, false), 4);
+        }
         add(card, label(Reminders.formatDeadline(task.deadline), 14, MUTED, false), 4);
         if (!task.notes.isEmpty()) add(card, label(task.notes, 14, TEXT, false), 7);
 
@@ -272,6 +315,9 @@ public final class MainActivity extends Activity {
         Task next = tasks.stream().filter(task -> !task.done && task.deadline > now)
                 .min(Comparator.comparingLong(task -> task.deadline)).orElse(null);
         nextTitle.setText(next == null ? "Belum ada tenggat mendatang" : next.title);
+        String course = next == null ? "" : courseLabel(next);
+        nextCourse.setText(course);
+        nextCourse.setVisibility(course.isEmpty() ? View.GONE : View.VISIBLE);
         nextTime.setVisibility(next == null ? View.GONE : View.VISIBLE);
         if (next != null) nextTime.setText(Reminders.formatDeadline(next.deadline)
                 + "\n" + remaining(next.deadline - now) + " lagi");
@@ -291,6 +337,84 @@ public final class MainActivity extends Activity {
         if (hours >= 24) return (hours / 24) + " hari " + (hours % 24) + " jam";
         if (hours > 0) return hours + " jam " + (minutes % 60) + " menit";
         return minutes + " menit";
+    }
+
+    private String courseLabel(Task task) {
+        String name = CourseNames.get(this, task);
+        return name.isEmpty() && task.fromUmbyCalendar() ? "Nama mata kuliah belum tersedia" : name;
+    }
+
+    private void openCourseName(Task task) {
+        LinearLayout fields = column();
+        fields.setPadding(dp(22), dp(6), dp(22), dp(8));
+        EditText name = field(fields, "Nama mata kuliah", CourseNames.get(this, task), 180, false);
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle("Ubah nama mata kuliah").setView(fields)
+                .setNegativeButton("Batal", null).setPositiveButton("Simpan", null);
+        if (!task.course.trim().isEmpty()) {
+            builder.setMessage("Nama ini dipakai untuk semua tugas dari mata kuliah yang sama.");
+        }
+        if (CourseNames.hasOverride(this, task)) builder.setNeutralButton("Pakai otomatis", null);
+        AlertDialog dialog = builder.create();
+        dialog.setOnShowListener(ignored -> {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                String value = name.getText().toString().trim();
+                if (value.isEmpty() || UmbyCourseCatalog.isCode(value)) {
+                    name.setError("Masukkan nama mata kuliah.");
+                    return;
+                }
+                saveCourseName(task, value, dialog);
+            });
+            if (dialog.getButton(AlertDialog.BUTTON_NEUTRAL) != null) {
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view ->
+                        saveCourseName(task, "", dialog));
+            }
+        });
+        dialog.show();
+    }
+
+    private void saveCourseName(Task task, String name, AlertDialog dialog) {
+        if (!CourseNames.setOverride(this, task, name)) {
+            show("Nama mata kuliah belum tersimpan. Coba lagi.");
+            return;
+        }
+        dialog.dismiss();
+        if (name.isEmpty()) CourseNames.resolve(this, tasks);
+        courseUpdate.run();
+    }
+
+    private void renderProfile() {
+        String name = preferences().getString(PROFILE_NAME, "");
+        profileGreeting.setText(name.isEmpty() ? "Pengingat tugas kuliah" : "Halo, " + name);
+    }
+
+    private void openProfile() {
+        SharedPreferences profile = preferences();
+        LinearLayout fields = column();
+        fields.setPadding(dp(22), dp(6), dp(22), dp(8));
+        EditText name = field(fields, "Nama", profile.getString(PROFILE_NAME, ""), 80, false);
+        EditText nim = field(fields, "NIM (opsional)", profile.getString(PROFILE_NIM, ""), 24, false);
+        nim.setInputType(InputType.TYPE_CLASS_NUMBER);
+        EditText program = field(fields, "Program studi (opsional)",
+                profile.getString(PROFILE_PROGRAM, ""), 100, false);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(fields);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Profil")
+                .setView(scroll).setNegativeButton("Batal", null).setPositiveButton("Simpan", null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(view -> {
+                    boolean saved = profile.edit()
+                            .putString(PROFILE_NAME, name.getText().toString().trim())
+                            .putString(PROFILE_NIM, nim.getText().toString().trim())
+                            .putString(PROFILE_PROGRAM, program.getText().toString().trim()).commit();
+                    if (!saved) {
+                        show("Profil belum tersimpan. Coba lagi.");
+                        return;
+                    }
+                    dialog.dismiss();
+                    renderProfile();
+                }));
+        dialog.show();
     }
 
     private void renderCalendar() {
@@ -404,6 +528,7 @@ public final class MainActivity extends Activity {
             message = "Aktif · 30 menit sebelum tenggat";
         }
         add(settings, label(message, 14, notifications && exact ? LIME : MUTED, false), 6);
+        add(settings, label("Nada pengingat · " + Reminders.soundName(this), 14, MUTED, false), 6);
         if (!notifications) {
             add(settings, button("Aktifkan notifikasi", false, this::requestNotifications), 10);
         } else if (!exact) {
@@ -428,6 +553,15 @@ public final class MainActivity extends Activity {
             Intent intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                     .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
             openSettings(intent);
+        }
+    }
+
+    private void openReminderSound() {
+        try {
+            startActivity(Reminders.soundSettings(this));
+        } catch (ActivityNotFoundException error) {
+            openSettings(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
         }
     }
 
@@ -586,6 +720,13 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1f);
         params.setMarginStart(dp(marginStart));
         container.addView(child, params);
+    }
+
+    private void addHeaderButton(LinearLayout container, TextView button) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
+        params.setMarginStart(dp(8));
+        button.setPadding(dp(12), dp(7), dp(12), dp(7));
+        container.addView(button, params);
     }
 
     private TextView label(String value, int size, int color, boolean bold) {

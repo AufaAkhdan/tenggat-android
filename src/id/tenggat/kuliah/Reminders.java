@@ -9,7 +9,11 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.net.Uri;
 import android.os.Build;
+import android.provider.Settings;
 import android.util.Log;
 
 import java.time.Instant;
@@ -47,6 +51,32 @@ final class Reminders {
                 && (channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE);
     }
 
+    static Intent soundSettings(Context context) {
+        createChannel(context);
+        return new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName())
+                .putExtra(Settings.EXTRA_CHANNEL_ID, CHANNEL_ID);
+    }
+
+    static String soundName(Context context) {
+        NotificationChannel channel = context.getSystemService(NotificationManager.class)
+                .getNotificationChannel(CHANNEL_ID);
+        if (channel == null) return "Bawaan perangkat";
+        Uri sound = channel.getSound();
+        if (sound == null || channel.getImportance() <= NotificationManager.IMPORTANCE_LOW) return "Senyap";
+        if (RingtoneManager.isDefault(sound)) return "Bawaan perangkat";
+        try {
+            Ringtone ringtone = RingtoneManager.getRingtone(context, sound);
+            if (ringtone != null) {
+                String title = ringtone.getTitle(context);
+                if (title != null && !title.isEmpty()) return title;
+            }
+        } catch (SecurityException ignored) {
+            // Android manages access to the sound chosen for this notification channel.
+        }
+        return "Nada pilihan";
+    }
+
     static boolean exactAlarmsAllowed(Context context) {
         return Build.VERSION.SDK_INT < 31
                 || context.getSystemService(AlarmManager.class).canScheduleExactAlarms();
@@ -73,7 +103,8 @@ final class Reminders {
                 continue;
             }
             String detail = formatDeadline(task.deadline);
-            if (!task.course.isEmpty()) detail = task.course + " · " + detail;
+            String course = CourseNames.get(context, task);
+            if (!course.isEmpty()) detail = course + " · " + detail;
             if (notify(context, task.id, "Tenggat segera · " + task.title, detail)) {
                 tasks.set(index, task.withReminderSent());
                 changed = true;
@@ -95,6 +126,7 @@ final class Reminders {
     }
 
     static boolean sendTest(Context context) {
+        clearTaskNotification(context, "test");
         return notify(context, "test", "Tes pengingat Tenggat", "Notifikasi di perangkat ini sudah aktif.");
     }
 

@@ -9,12 +9,8 @@ import android.net.Network;
 import android.os.Handler;
 import android.os.Looper;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -127,44 +123,13 @@ final class CalendarSync {
     private static void run(Context context, Request request, Network network) {
         Map<String, Task> tasks;
         try {
-            tasks = download(MoodleCalendar.validateLink(request.link), network);
+            URI uri = MoodleCalendar.validateLink(request.link);
+            tasks = MoodleCalendar.parse(UmbyHttp.getText(uri, network, "text/calendar", MAX_BYTES));
         } catch (IOException | IllegalArgumentException error) {
             MAIN.post(() -> complete(context, request, null));
             return;
         }
         MAIN.post(() -> complete(context, request, tasks));
-    }
-
-    private static Map<String, Task> download(URI uri, Network network) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) (network == null
-                ? uri.toURL().openConnection() : network.openConnection(uri.toURL()));
-        connection.setConnectTimeout(12_000);
-        connection.setReadTimeout(12_000);
-        connection.setInstanceFollowRedirects(false);
-        connection.setUseCaches(false);
-        connection.setRequestProperty("Accept", "text/calendar");
-        try {
-            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK
-                    || connection.getContentLengthLong() > MAX_BYTES) {
-                throw new IOException("Respons kalender di luar batas.");
-            }
-            try (InputStream body = connection.getInputStream()) {
-                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                byte[] buffer = new byte[8192];
-                long stopAt = System.nanoTime() + 20_000_000_000L;
-                int count;
-                while ((count = body.read(buffer)) != -1) {
-                    if (Thread.currentThread().isInterrupted() || System.nanoTime() > stopAt
-                            || bytes.size() + count > MAX_BYTES) {
-                        throw new IOException("Unduhan kalender dihentikan.");
-                    }
-                    bytes.write(buffer, 0, count);
-                }
-                return MoodleCalendar.parse(new String(bytes.toByteArray(), StandardCharsets.UTF_8));
-            }
-        } finally {
-            connection.disconnect();
-        }
     }
 
     private static void complete(Context context, Request request, Map<String, Task> tasks) {

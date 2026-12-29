@@ -18,7 +18,6 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 final class MoodleCalendar {
-    private static final String HOST = "elearning.mercubuana-yogya.ac.id";
     private static final Pattern EXPORT_TOKEN = Pattern.compile("(?:^|&)authtoken=[A-Za-z0-9]+(?:&|$)");
     private static final ZoneId CAMPUS_ZONE = ZoneId.of("Asia/Jakarta");
     private static final DateTimeFormatter ICAL_TIME = DateTimeFormatter
@@ -31,7 +30,7 @@ final class MoodleCalendar {
         if (value.regionMatches(true, 0, "webcal://", 0, 9)) value = "https://" + value.substring(9);
         URI uri = URI.create(value);
         String query = uri.getRawQuery();
-        if (!"https".equalsIgnoreCase(uri.getScheme()) || !HOST.equalsIgnoreCase(uri.getHost())
+        if (!"https".equalsIgnoreCase(uri.getScheme()) || !UmbyCourseCatalog.HOST.equalsIgnoreCase(uri.getHost())
                 || !"/calendar/export_execute.php".equals(uri.getRawPath())
                 || (uri.getPort() != -1 && uri.getPort() != 443) || uri.getRawUserInfo() != null
                 || uri.getRawFragment() != null || query == null

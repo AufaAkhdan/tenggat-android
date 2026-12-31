@@ -45,7 +45,7 @@ final class TaskStore {
                 tasks.add(new Task(task.getString("id"), task.getString("title"),
                         task.optString("course"), task.optString("notes"), deadline,
                         task.optBoolean("done"), notifiedDeadline, notifiedLead,
-                        task.optBoolean("muted"), task.optBoolean("group")));
+                        task.optBoolean("muted"), task.optBoolean("group"), ChecklistStep.decode(task)));
             }
             return tasks;
     }
@@ -88,6 +88,7 @@ final class TaskStore {
                 entry.put("notifiedLead", task.notifiedLead);
                 entry.put("muted", task.muted);
                 entry.put("group", task.group);
+                if (!task.checklist.isEmpty()) entry.put("checklist", ChecklistStep.encode(task.checklist));
                 saved.put(entry);
             }
         return saved;

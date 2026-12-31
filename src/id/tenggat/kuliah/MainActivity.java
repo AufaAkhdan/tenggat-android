@@ -1104,7 +1104,8 @@ public final class MainActivity extends Activity {
     private String buildMetaLine(Task task) {
         String course = courseLabel(task);
         String dl = Reminders.formatDeadline(task.deadline);
-        return course.isEmpty() ? dl : course + " · " + dl;
+        String progress = task.checklist.isEmpty() ? "" : task.checklistProgress() + " · ";
+        return progress + (course.isEmpty() ? dl : course + " · " + dl);
     }
 
     private Task findNextUpcomingTask(long now) {
@@ -2125,7 +2126,90 @@ public final class MainActivity extends Activity {
                     }), 8);
         }
 
+        addWithTopMargin(content, BottomSheets.actionRow(this, theme, R.drawable.ic_tasks,
+                task.checklist.isEmpty() ? "Checklist" : "Checklist · " + task.checklistProgress(),
+                false, () -> openChecklist(task.id)), 8);
         showSheet(dialog);
+    }
+
+    private Task taskById(String id) {
+        for (Task task : tasks) if (task.id.equals(id)) return task;
+        return null;
+    }
+
+    private void openChecklist(String taskId) {
+        Task task = taskById(taskId);
+        if (task == null) return;
+        LinearLayout content = column();
+        content.addView(label("Checklist · " + task.checklistProgress(), 18, theme.text, true));
+        addWithTopMargin(content, label(task.title, 14, theme.muted, false), 6);
+        for (ChecklistStep step : task.checklist) {
+            LinearLayout actions = row();
+            String title = step.title;
+            if (task.group && !step.assignee.isEmpty()) title += " · " + step.assignee;
+            View checkbox = BottomSheets.actionRow(this, theme,
+                    step.checked ? R.drawable.ic_check : R.drawable.ic_tasks,
+                    title, false, () -> changeChecklist(taskId, step.id, ChecklistStep::toggle, null));
+            checkbox.setContentDescription((step.checked ? "Sudah dicentang, " : "Belum dicentang, ") + title);
+            addWeighted(actions, checkbox, 0);
+            TextView edit = actionButton("Ubah", false, () -> openChecklistEditor(task, step));
+            edit.setContentDescription("Ubah langkah " + step.title);
+            LinearLayout.LayoutParams editParams = new LinearLayout.LayoutParams(-2, -2);
+            editParams.setMarginStart(dp(8));
+            actions.addView(edit, editParams);
+            addWithTopMargin(content, actions, 8);
+        }
+        TextView add = actionButton("Tambah langkah", true, () -> openChecklistEditor(task, null));
+        add.setEnabled(task.checklist.size() < ChecklistStep.MAX_STEPS);
+        addWithTopMargin(content, add, 12);
+        addWithTopMargin(content, actionButton("Kembali ke tugas", false, () -> openTaskDetailSheet(task)), 8);
+        showSheet(BottomSheets.create(this, theme, content));
+    }
+
+    private void openChecklistEditor(Task task, ChecklistStep step) {
+        LinearLayout content = column();
+        content.addView(label(step == null ? "Tambah Langkah" : "Ubah Langkah", 18, theme.text, true));
+        EditText name = BottomSheets.styledField(this, theme, content, "Langkah",
+                step == null ? "" : step.title, 200, false);
+        EditText person = task.group ? BottomSheets.styledField(this, theme, content,
+                "Penanggung jawab (opsional)", step == null ? "" : step.assignee, 100, false) : null;
+        addWithTopMargin(content, actionButton("Simpan langkah", true, () -> {
+            String title = name.getText().toString().trim();
+            if (title.isEmpty()) {
+                name.setError("Masukkan nama langkah.");
+                return;
+            }
+            String assignee = person == null ? "" : person.getText().toString().trim();
+            if (step == null) {
+                changeChecklist(task.id, null, null,
+                        new ChecklistStep(UUID.randomUUID().toString(), title, assignee, false));
+            } else {
+                changeChecklist(task.id, step.id, latest -> new ChecklistStep(latest.id, title,
+                        person == null ? latest.assignee : assignee, latest.checked), null);
+            }
+        }), 12);
+        if (step != null) {
+            addWithTopMargin(content, BottomSheets.actionRow(this, theme, R.drawable.ic_trash,
+                    "Hapus langkah", true, () -> changeChecklist(task.id, step.id, latest -> null, null)), 8);
+        }
+        addWithTopMargin(content, actionButton("Batal", false, () -> openChecklist(task.id)), 8);
+        showSheet(BottomSheets.create(this, theme, content));
+    }
+
+    private void changeChecklist(String taskId, String stepId, UnaryOperator<ChecklistStep> change,
+            ChecklistStep added) {
+        if (updateTask(taskId, task -> {
+            List<ChecklistStep> steps = new ArrayList<>(task.checklist);
+            if (added != null && steps.size() < ChecklistStep.MAX_STEPS) steps.add(added);
+            for (int i = 0; stepId != null && i < steps.size(); i++) {
+                if (!stepId.equals(steps.get(i).id)) continue;
+                ChecklistStep updated = change.apply(steps.get(i));
+                if (updated == null) steps.remove(i);
+                else steps.set(i, updated);
+                break;
+            }
+            return task.withChecklist(steps);
+        })) openChecklist(taskId);
     }
 
     private void shareTask(Task task) {
@@ -2135,6 +2219,13 @@ public final class MainActivity extends Activity {
         if (!course.isEmpty()) body.append("Mata kuliah: ").append(course).append('\n');
         body.append("Tenggat: ").append(Reminders.formatDeadline(task.deadline));
         if (!task.notes.isEmpty()) body.append('\n').append("Catatan: ").append(task.notes);
+        if (!task.checklist.isEmpty()) {
+            body.append("\nChecklist (").append(task.checklistProgress()).append(")");
+            for (ChecklistStep step : task.checklist) {
+                body.append('\n').append(step.checked ? "[x] " : "[ ] ").append(step.title);
+                if (task.group && !step.assignee.isEmpty()) body.append(" · ").append(step.assignee);
+            }
+        }
 
         Intent send = new Intent(Intent.ACTION_SEND)
                 .setType("text/plain")
@@ -2423,7 +2514,7 @@ public final class MainActivity extends Activity {
                         replacement.notes, replacement.deadline, current.done,
                         sameDeadline ? current.notifiedDeadline : -1,
                         sameDeadline ? current.notifiedLead : Long.MAX_VALUE,
-                        current.muted, replacement.group));
+                        current.muted, replacement.group, current.checklist));
             } else if (!delete) {
                 changed.add(replacement);
             }

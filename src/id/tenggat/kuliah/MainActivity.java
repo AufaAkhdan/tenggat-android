@@ -193,6 +193,7 @@ public final class MainActivity extends Activity {
     private boolean checkingUpdate;
     private boolean manualUpdateRequested;
     private UpdateCheck pendingUpdate;
+    private UpdateCheck lastFoundUpdate;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -1956,7 +1957,74 @@ public final class MainActivity extends Activity {
         addWithTopMargin(contentContainer, schedCard, 12);
         renderDailySummarySettings();
         renderBackupSettings();
-        addWithTopMargin(contentContainer, actionButton("Cek update", false, () -> checkForUpdate(true)), 12);
+        renderUpdateSettings();
+    }
+
+    private void renderUpdateSettings() {
+        LinearLayout updCard = card(theme.surface, theme.border);
+        String versionName = "1.4";
+        try {
+            String pkgVer = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            if (pkgVer != null && !pkgVer.trim().isEmpty()) versionName = pkgVer.trim();
+        } catch (PackageManager.NameNotFoundException ignored) {
+            // Keep default label if package info is unavailable.
+        }
+
+        LinearLayout header = row();
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout headText = column();
+        headText.addView(label("Pembaruan Aplikasi", 15, theme.text, true));
+        addWithTopMargin(headText, label(checkingUpdate
+                ? "Memeriksa rilis di GitHub…"
+                : "Dicek otomatis maks. 1× per hari", 12, theme.muted, false), 2);
+        header.addView(headText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView versionPill = label("v" + versionName, 12, theme.primary, true);
+        versionPill.setPadding(dp(9), dp(4), dp(9), dp(4));
+        versionPill.setBackground(UiTheme.rounded(this, theme.primarySoft, 99, 0, 0));
+        header.addView(versionPill);
+        updCard.addView(header);
+
+        if (lastFoundUpdate != null) {
+            UpdateCheck available = lastFoundUpdate;
+            LinearLayout banner = row();
+            banner.setGravity(Gravity.CENTER_VERTICAL);
+            banner.setPadding(dp(12), dp(12), dp(12), dp(12));
+            banner.setBackground(UiTheme.heroBackground(this, theme));
+            banner.setClickable(true);
+            banner.setFocusable(true);
+            banner.setOnClickListener(view -> showUpdateSheet(available));
+            banner.addView(label(available.version + " tersedia · Lihat catatan rilis",
+                    13, theme.heroText, true),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            ImageView chev = UiTheme.iconView(this, R.drawable.ic_chevron_right, theme.heroAccent, 16);
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(dp(16), dp(16));
+            cp.setMarginStart(dp(8));
+            banner.addView(chev, cp);
+            addWithTopMargin(updCard, banner, 10);
+        }
+
+        LinearLayout checkBtn = row();
+        checkBtn.setGravity(Gravity.CENTER);
+        checkBtn.setMinimumHeight(dp(46));
+        checkBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
+        checkBtn.setBackground(UiTheme.ripple(this, theme.surfaceAlt, 12, theme.border, theme.ripple));
+        checkBtn.setClickable(!checkingUpdate);
+        checkBtn.setFocusable(!checkingUpdate);
+        checkBtn.setAlpha(checkingUpdate ? 0.65f : 1f);
+        checkBtn.setOnClickListener(view -> {
+            if (!checkingUpdate) checkForUpdate(true);
+        });
+        checkBtn.addView(UiTheme.iconView(this, R.drawable.ic_sync, theme.text, 16));
+        TextView checkLabel = label(checkingUpdate ? "Memeriksa…" : "Cek update",
+                14, theme.text, true);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.setMarginStart(dp(8));
+        checkBtn.addView(checkLabel, clp);
+        addWithTopMargin(updCard, checkBtn, 10);
+
+        addWithTopMargin(contentContainer, updCard, 12);
     }
 
     private void checkForUpdate(boolean manual) {
@@ -1969,6 +2037,7 @@ public final class MainActivity extends Activity {
         if (checkingUpdate) return;
         checkingUpdate = true;
         preferences().edit().putLong(UPDATE_CHECK_DAY, day).apply();
+        if (activeTab == TAB_SETTINGS) renderCurrentTab();
         UPDATE_IO.execute(() -> {
             UpdateCheck release = null;
             String message;
@@ -1994,9 +2063,14 @@ public final class MainActivity extends Activity {
                 boolean report = manualUpdateRequested;
                 manualUpdateRequested = false;
                 if (result != null) {
+                    lastFoundUpdate = result;
                     pendingUpdate = result;
+                    if (activeTab == TAB_SETTINGS) renderCurrentTab();
                     presentUpdate();
-                } else if (report && feedback != null) showSnackbar(feedback, null, null);
+                } else {
+                    if (activeTab == TAB_SETTINGS) renderCurrentTab();
+                    if (report && feedback != null) showSnackbar(feedback, null, null);
+                }
             });
         });
     }
@@ -2005,21 +2079,42 @@ public final class MainActivity extends Activity {
         if (!foreground || activeSheet != null || pendingUpdate == null) return;
         UpdateCheck update = pendingUpdate;
         pendingUpdate = null;
+        showUpdateSheet(update);
+    }
+
+    private void showUpdateSheet(UpdateCheck update) {
         LinearLayout content = column();
-        content.addView(label("DueKu " + update.version + " tersedia", 18, theme.text, true));
+        LinearLayout header = row();
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout headText = column();
+        headText.addView(label("DueKu " + update.version + " tersedia", 18, theme.text, true));
+        addWithTopMargin(headText, label("Rilis GitHub", 12, theme.muted, false), 2);
+        header.addView(headText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView newPill = label("Versi baru", 12, theme.safe, true);
+        newPill.setPadding(dp(9), dp(4), dp(9), dp(4));
+        newPill.setBackground(UiTheme.rounded(this, theme.safeBg, 99, 0, 0));
+        header.addView(newPill);
+        content.addView(header);
+
         String notes = update.notes.trim();
         if (notes.length() > 10_000) notes = notes.substring(0, 10_000) + "…";
-        addWithTopMargin(content, label(notes.isEmpty() ? "Catatan rilis tersedia di GitHub."
-                : notes, 14, theme.muted, false), 8);
+        LinearLayout notesBox = column();
+        notesBox.setPadding(dp(12), dp(12), dp(12), dp(12));
+        notesBox.setBackground(UiTheme.rounded(this, theme.surfaceAlt, 12, theme.border, 1));
+        notesBox.addView(label(notes.isEmpty() ? "Catatan rilis tersedia di GitHub." : notes,
+                13, theme.text, false));
+        addWithTopMargin(content, notesBox, 12);
+
         Dialog dialog = BottomSheets.create(this, theme, content);
-        addWithTopMargin(content, actionButton("Unduh", true, () -> {
+        addWithTopMargin(content, actionButton("Unduh di GitHub", true, () -> {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(update.url)));
                 dialog.dismiss();
             } catch (ActivityNotFoundException error) {
                 showSnackbar("Browser tidak tersedia.", null, null);
             }
-        }), 12);
+        }), 14);
         addWithTopMargin(content, actionButton("Nanti", false, dialog::dismiss), 8);
         showSheet(dialog);
     }

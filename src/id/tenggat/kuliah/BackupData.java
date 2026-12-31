@@ -60,7 +60,10 @@ final class BackupData {
         settings.put(DailySummary.ENABLED, DailySummary.enabled(context));
         settings.put(DailySummary.MINUTES, DailySummary.minutes(context));
 
-        JSONArray tasks = TaskStore.encode(store.read());
+        List<Task> records = store.read();
+        Set<String> dismissed = store.readDismissedUmbyIds();
+        for (Task task : records) dismissed.remove(task.id);
+        JSONArray tasks = TaskStore.encode(records);
         for (int i = 0; i < tasks.length(); i++) {
             JSONObject task = tasks.getJSONObject(i);
             task.remove("notifiedDeadline");
@@ -69,7 +72,7 @@ final class BackupData {
         JSONObject file = new JSONObject()
                 .put("formatVersion", VERSION)
                 .put("tasks", tasks)
-                .put("dismissedUmbyIds", new JSONArray(store.readDismissedUmbyIds()))
+                .put("dismissedUmbyIds", new JSONArray(dismissed))
                 .put("manualCourseNames", new JSONObject(manualNames(context)))
                 .put("settings", settings);
         byte[] bytes = file.toString(2).getBytes(StandardCharsets.UTF_8);
@@ -101,7 +104,7 @@ final class BackupData {
     static BackupData parse(String json) throws IOException, JSONException {
         try (JsonReader reader = new JsonReader(new StringReader(json))) {
             if (reader.peek() != JsonToken.BEGIN_OBJECT) throw invalid();
-            reader.skipValue();
+            validateJson(reader, 0);
             if (reader.peek() != JsonToken.END_DOCUMENT) throw invalid();
         }
         JSONObject file = new JSONObject(json);
@@ -117,7 +120,7 @@ final class BackupData {
             string(task.get("course"), 100_000);
             string(task.get("notes"), 100_000);
             long deadline = integer(task.get("deadline"));
-            if (deadline <= 0 || deadline > 253402300799999L) throw invalid();
+            if (deadline < -62_135_596_800_000L || deadline > 253_402_300_799_999L) throw invalid();
             for (String key : new String[]{"done", "muted", "group"}) {
                 if (!(task.get(key) instanceof Boolean)) throw invalid();
             }
@@ -229,6 +232,34 @@ final class BackupData {
 
     private static IOException invalid() {
         return new IOException("Isi cadangan tidak valid.");
+    }
+
+    private static void validateJson(JsonReader reader, int depth) throws IOException {
+        if (depth > 12) throw invalid();
+        switch (reader.peek()) {
+            case BEGIN_OBJECT:
+                Set<String> keys = new HashSet<>();
+                reader.beginObject();
+                while (reader.hasNext()) {
+                    if (!keys.add(reader.nextName())) throw invalid();
+                    validateJson(reader, depth + 1);
+                }
+                reader.endObject();
+                break;
+            case BEGIN_ARRAY:
+                reader.beginArray();
+                while (reader.hasNext()) validateJson(reader, depth + 1);
+                reader.endArray();
+                break;
+            case STRING:
+            case NUMBER:
+            case BOOLEAN:
+            case NULL:
+                reader.skipValue();
+                break;
+            default:
+                throw invalid();
+        }
     }
 
     static final class UnsupportedVersion extends IOException {}

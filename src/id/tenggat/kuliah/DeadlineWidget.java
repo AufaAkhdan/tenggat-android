@@ -9,6 +9,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.util.Log;
 import android.view.View;
 import android.widget.RemoteViews;
 
@@ -52,6 +53,7 @@ public final class DeadlineWidget extends AppWidgetProvider {
             // Show the empty state while local data is unavailable.
         }
         upcoming.sort(Comparator.comparingLong(task -> task.deadline));
+        CourseNames.resolve(context, upcoming.subList(0, Math.min(ROWS.length, upcoming.size())));
         long now = System.currentTimeMillis();
         UiTheme theme = UiTheme.resolve(context);
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.deadline_widget);
@@ -66,15 +68,25 @@ public final class DeadlineWidget extends AppWidgetProvider {
             if (i >= upcoming.size()) continue;
             Task task = upcoming.get(i);
             String course = CourseNames.get(context, task);
+            if (course.isEmpty()) course = "Mata kuliah belum tersedia";
             long remaining = task.deadline - now;
-            views.setTextViewText(TITLES[i], task.title);
+            views.setTextViewText(TITLES[i], clamp(task.title, 200));
             views.setTextColor(TITLES[i], theme.text);
-            views.setTextViewText(META[i], (course.isEmpty() ? "" : course + " · ") + remainingText(remaining));
+            views.setTextViewText(META[i], clamp(course, 200) + " · " + remainingText(remaining));
             views.setTextColor(META[i], remaining <= 0 ? theme.overdue
                     : remaining < Task.URGENT_WINDOW ? theme.urgent : theme.muted);
             views.setOnClickPendingIntent(ROWS[i], open(context, task));
         }
-        manager.updateAppWidget(ids, views);
+        try {
+            manager.updateAppWidget(ids, views);
+        } catch (RuntimeException error) {
+            Log.w("DueKu", "Widget belum dapat diperbarui.", error);
+        }
+    }
+
+    private static String clamp(String text, int maxLength) {
+        if (text.codePointCount(0, text.length()) <= maxLength) return text;
+        return text.substring(0, text.offsetByCodePoints(0, maxLength)) + "…";
     }
 
     static String remainingText(long remaining) {
@@ -106,3 +118,4 @@ public final class DeadlineWidget extends AppWidgetProvider {
     private static AppWidgetManager manager(Context context) {
         return AppWidgetManager.getInstance(context);
     }
+}

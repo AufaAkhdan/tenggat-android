@@ -14,6 +14,7 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.util.List;
 
 final class DailySummary {
     static final String ENABLED = "dailySummaryEnabled";
@@ -70,36 +71,17 @@ final class DailySummary {
     static void deliver(Context context) {
         try {
             if (!enabled(context)) return;
-            ZoneId zone = ZoneId.systemDefault();
-            LocalDate today = LocalDate.now(zone);
+            ZonedDateTime now = ZonedDateTime.now();
+            LocalDate today = now.toLocalDate();
             SharedPreferences prefs = UiTheme.preferences(context);
             if (today.toString().equals(prefs.getString(LAST_DELIVERY, ""))) return;
 
-            int dueToday = 0;
-            int sevenDays = 0;
-            Task nearest = null;
-            Task latestOverdue = null;
-            long now = System.currentTimeMillis();
-            LocalDate end = today.plusDays(7);
-            for (Task task : new TaskStore(context).read()) {
-                if (task.done) continue;
-                LocalDate day = Instant.ofEpochMilli(task.deadline).atZone(zone).toLocalDate();
-                if (day.isBefore(today) || !day.isBefore(end)) continue;
-                sevenDays++;
-                if (day.equals(today)) dueToday++;
-                if (task.deadline >= now && (nearest == null || task.deadline < nearest.deadline)) nearest = task;
-                if (task.deadline < now && (latestOverdue == null || task.deadline > latestOverdue.deadline)) {
-                    latestOverdue = task;
-                }
-            }
-            if (sevenDays == 0) return;
-            if (nearest == null) nearest = latestOverdue;
+            String content = summarize(new TaskStore(context).read(), now);
+            if (content == null) return;
             NotificationManager notifications = context.getSystemService(NotificationManager.class);
             if (!notifications.areNotificationsEnabled()) return;
             NotificationChannel channel = notifications.getNotificationChannel(CHANNEL);
             if (channel == null || channel.getImportance() == NotificationManager.IMPORTANCE_NONE) return;
-            String content = dueToday + " tugas hari ini · " + sevenDays + " tugas dalam 7 hari\nTenggat terdekat: "
-                    + nearest.title;
             Intent open = new Intent(context, MainActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             Notification notification = new Notification.Builder(context, CHANNEL)
@@ -118,6 +100,24 @@ final class DailySummary {
         } finally {
             schedule(context);
         }
+    }
+
+    static String summarize(List<Task> tasks, ZonedDateTime now) {
+        int dueToday = 0;
+        int sevenDays = 0;
+        Task nearest = null;
+        ZoneId zone = now.getZone();
+        long start = now.toInstant().toEpochMilli();
+        long end = now.plusDays(7).toInstant().toEpochMilli();
+        for (Task task : tasks) {
+            if (task.done) continue;
+            if (Instant.ofEpochMilli(task.deadline).atZone(zone).toLocalDate().equals(now.toLocalDate())) dueToday++;
+            if (task.deadline < start || task.deadline >= end) continue;
+            sevenDays++;
+            if (nearest == null || task.deadline < nearest.deadline) nearest = task;
+        }
+        return nearest == null ? null : dueToday + " tugas hari ini · " + sevenDays
+                + " tugas dalam 7 hari\nTenggat terdekat: " + nearest.title;
     }
 
     private static PendingIntent alarm(Context context, int flags) {

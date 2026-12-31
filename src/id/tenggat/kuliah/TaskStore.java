@@ -18,31 +18,36 @@ final class TaskStore {
     static final String DISMISSED_UMBY_KEY = "dismissedUmbyIds";
     private static final String TASKS_KEY = "tasks";
     private final SharedPreferences preferences;
+    private final Context context;
 
     TaskStore(Context context) {
+        this.context = context.getApplicationContext();
         preferences = context.getSharedPreferences("tenggat", Context.MODE_PRIVATE);
     }
 
     List<Task> read() {
         try {
-            JSONArray saved = new JSONArray(preferences.getString(TASKS_KEY, "[]"));
-            List<Task> tasks = new ArrayList<>(saved.length());
-            for (int index = 0; index < saved.length(); index++) {
-                JSONObject task = saved.getJSONObject(index);
-                long deadline = task.getLong("deadline");
-                long notifiedDeadline = task.optLong("notifiedDeadline", -1);
-                long defaultLead = notifiedDeadline == deadline ? 0L : Long.MAX_VALUE;
-                long notifiedLead = task.has("notifiedLead")
-                        ? task.optLong("notifiedLead", defaultLead) : defaultLead;
-                tasks.add(new Task(task.getString("id"), task.getString("title"),
-                        task.optString("course"), task.optString("notes"), deadline,
-                        task.optBoolean("done"), notifiedDeadline, notifiedLead,
-                        task.optBoolean("muted"), task.optBoolean("group")));
-            }
-            return tasks;
+            return decode(new JSONArray(preferences.getString(TASKS_KEY, "[]")));
         } catch (JSONException error) {
             throw new IllegalStateException("Data tugas tidak dapat dibaca", error);
         }
+    }
+
+    static List<Task> decode(JSONArray saved) throws JSONException {
+        List<Task> tasks = new ArrayList<>(saved.length());
+        for (int index = 0; index < saved.length(); index++) {
+            JSONObject task = saved.getJSONObject(index);
+            long deadline = task.getLong("deadline");
+            long notifiedDeadline = task.optLong("notifiedDeadline", -1);
+            long defaultLead = notifiedDeadline == deadline ? 0L : Long.MAX_VALUE;
+            long notifiedLead = task.has("notifiedLead")
+                    ? task.optLong("notifiedLead", defaultLead) : defaultLead;
+            tasks.add(new Task(task.getString("id"), task.getString("title"),
+                    task.optString("course"), task.optString("notes"), deadline,
+                    task.optBoolean("done"), notifiedDeadline, notifiedLead,
+                    task.optBoolean("muted"), task.optBoolean("group"), ChecklistStep.decode(task)));
+        }
+        return tasks;
     }
 
     boolean save(List<Task> tasks) {
@@ -60,26 +65,33 @@ final class TaskStore {
     }
 
     boolean save(List<Task> tasks, SharedPreferences.Editor changes) {
-        JSONArray saved = new JSONArray();
         try {
-            for (Task task : tasks) {
-                JSONObject entry = new JSONObject();
-                entry.put("id", task.id);
-                entry.put("title", task.title);
-                entry.put("course", task.course);
-                entry.put("notes", task.notes);
-                entry.put("deadline", task.deadline);
-                entry.put("done", task.done);
-                entry.put("notifiedDeadline", task.notifiedDeadline);
-                entry.put("notifiedLead", task.notifiedLead);
-                entry.put("muted", task.muted);
-                entry.put("group", task.group);
-                saved.put(entry);
-            }
+            boolean saved = changes.putString(TASKS_KEY, encode(tasks).toString()).commit();
+            if (saved) DeadlineWidget.refresh(context);
+            return saved;
         } catch (JSONException error) {
             throw new IllegalStateException("Data tugas tidak dapat disiapkan", error);
         }
-        return changes.putString(TASKS_KEY, saved.toString()).commit();
+    }
+
+    static JSONArray encode(List<Task> tasks) throws JSONException {
+        JSONArray saved = new JSONArray();
+        for (Task task : tasks) {
+            JSONObject entry = new JSONObject();
+            entry.put("id", task.id);
+            entry.put("title", task.title);
+            entry.put("course", task.course);
+            entry.put("notes", task.notes);
+            entry.put("deadline", task.deadline);
+            entry.put("done", task.done);
+            entry.put("notifiedDeadline", task.notifiedDeadline);
+            entry.put("notifiedLead", task.notifiedLead);
+            entry.put("muted", task.muted);
+            entry.put("group", task.group);
+            if (!task.checklist.isEmpty()) entry.put("checklist", ChecklistStep.encode(task.checklist));
+            saved.put(entry);
+        }
+        return saved;
     }
 
     Set<String> readDismissedUmbyIds() {

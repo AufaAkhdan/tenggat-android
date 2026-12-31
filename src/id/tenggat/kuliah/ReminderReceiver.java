@@ -7,6 +7,15 @@ import android.util.Log;
 
 public final class ReminderReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
+        if (DailySummary.ACTION.equals(intent.getAction())) {
+            DailySummary.deliver(context);
+            return;
+        }
+        if (!"id.tenggat.kuliah.REMIND".equals(intent.getAction())) {
+            DailySummary.schedule(context);
+            DeadlineWidget.schedule(context);
+            DeadlineWidget.refresh(context);
+        }
         try {
             Reminders.refresh(context);
         } catch (IllegalStateException error) {

@@ -1,5 +1,9 @@
 package id.tenggat.kuliah;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
 final class Task {
     static final long REMINDER_LEAD = 30 * 60 * 1000L;
     static final long URGENT_WINDOW = 24 * 60 * 60 * 1000L;
@@ -15,6 +19,7 @@ final class Task {
     final long notifiedLead;
     final boolean muted;
     final boolean group;
+    final List<ChecklistStep> checklist;
 
     Task(String id, String title, String course, String notes, long deadline,
             boolean done, long notifiedDeadline) {
@@ -34,6 +39,13 @@ final class Task {
 
     Task(String id, String title, String course, String notes, long deadline,
             boolean done, long notifiedDeadline, long notifiedLead, boolean muted, boolean group) {
+        this(id, title, course, notes, deadline, done, notifiedDeadline, notifiedLead, muted, group,
+                Collections.emptyList());
+    }
+
+    Task(String id, String title, String course, String notes, long deadline,
+            boolean done, long notifiedDeadline, long notifiedLead, boolean muted, boolean group,
+            List<ChecklistStep> checklist) {
         this.id = id;
         this.title = title;
         this.course = course;
@@ -44,26 +56,27 @@ final class Task {
         this.notifiedLead = notifiedLead;
         this.muted = muted;
         this.group = group;
+        this.checklist = Collections.unmodifiableList(new ArrayList<>(checklist));
     }
 
     Task withDone(boolean value) {
         return new Task(id, title, course, notes, deadline, value,
-                notifiedDeadline, notifiedLead, muted, group);
+                notifiedDeadline, notifiedLead, muted, group, checklist);
     }
 
     Task withMuted(boolean value) {
         return new Task(id, title, course, notes, deadline, done,
-                notifiedDeadline, notifiedLead, value, group);
+                notifiedDeadline, notifiedLead, value, group, checklist);
     }
 
     Task withGroup(boolean value) {
         return new Task(id, title, course, notes, deadline, done,
-                notifiedDeadline, notifiedLead, muted, value);
+                notifiedDeadline, notifiedLead, muted, value, checklist);
     }
 
     Task withNotes(String value) {
         return new Task(id, title, course, value, deadline, done,
-                notifiedDeadline, notifiedLead, muted, group);
+                notifiedDeadline, notifiedLead, muted, group, checklist);
     }
 
     Task withReminderSent() {
@@ -72,7 +85,17 @@ final class Task {
 
     Task withReminderSent(long lead) {
         return new Task(id, title, course, notes, deadline, done,
-                deadline, lead, muted, group);
+                deadline, lead, muted, group, checklist);
+    }
+
+    Task withChecklist(List<ChecklistStep> steps) {
+        return new Task(id, title, course, notes, deadline, done,
+                notifiedDeadline, notifiedLead, muted, group, steps);
+    }
+
+    String checklistProgress() {
+        long checked = checklist.stream().filter(step -> step.checked).count();
+        return checked + "/" + checklist.size();
     }
 
     boolean hasPendingReminder(long now) {

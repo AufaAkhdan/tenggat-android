@@ -102,7 +102,7 @@ final class MoodleCalendar {
                         latest.deadline, previous.done,
                         sameDeadline ? previous.notifiedDeadline : -1,
                         sameDeadline ? previous.notifiedLead : Long.MAX_VALUE,
-                        previous.muted, previous.group));
+                        previous.muted, previous.group, previous.checklist));
             } else if (previous.deadline <= now) {
                 result.add(previous);
             }

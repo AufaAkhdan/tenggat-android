@@ -42,10 +42,13 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONException;
+
 import java.io.IOException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -67,6 +70,11 @@ import java.util.function.UnaryOperator;
 public final class MainActivity extends Activity {
     private static final int REQUEST_NOTIFICATIONS = 1;
     private static final int REQUEST_PROFILE_PHOTO = 2;
+    private static final int REQUEST_EXPORT = 3;
+    private static final int REQUEST_IMPORT = 4;
+    private static final ExecutorService BACKUP_IO = Executors.newSingleThreadExecutor();
+    private static final ExecutorService UPDATE_IO = Executors.newSingleThreadExecutor();
+    private static final String UPDATE_CHECK_DAY = "updateCheckDay";
 
     private static final int TAB_TASKS = 0;
     private static final int TAB_CALENDAR = 1;
@@ -137,6 +145,8 @@ public final class MainActivity extends Activity {
     private boolean showGroups;
     private boolean searchOpen;
     private String searchQuery = "";
+    private YearMonth calendarMonth = YearMonth.now();
+    private LocalDate selectedCalendarDate = LocalDate.now();
 
     private int insetTop;
     private int insetBottom;
@@ -178,6 +188,12 @@ public final class MainActivity extends Activity {
 
     private String pendingDeepLinkTaskId;
     private boolean pendingDeepLinkGroup;
+    private boolean pendingWidgetAdd;
+    private boolean foreground;
+    private boolean checkingUpdate;
+    private boolean manualUpdateRequested;
+    private UpdateCheck pendingUpdate;
+    private UpdateCheck lastFoundUpdate;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -187,6 +203,9 @@ public final class MainActivity extends Activity {
             showGroups = state.getBoolean("showGroups", false);
             searchOpen = state.getBoolean("searchOpen", false);
             searchQuery = state.getString("searchQuery", "");
+            calendarMonth = YearMonth.parse(state.getString("calendarMonth", calendarMonth.toString()));
+            selectedCalendarDate = LocalDate.parse(
+                    state.getString("selectedCalendarDate", selectedCalendarDate.toString()));
         }
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         store = new TaskStore(this);
@@ -208,6 +227,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        foreground = true;
         UiTheme resolved = UiTheme.resolve(this);
         if (resolved.isDark != theme.isDark) {
             theme = resolved;
@@ -218,6 +238,7 @@ public final class MainActivity extends Activity {
         preferences().registerOnSharedPreferenceChangeListener(prefsListener);
         CourseNames.preferences(this).registerOnSharedPreferenceChangeListener(courseNamesListener);
         CalendarSync.ensureJob(this);
+        DailySummary.ensure(this);
         refreshReminders();
         CourseNames.resolve(this, this.tasks);
         loadPhotoAsync();
@@ -225,9 +246,12 @@ public final class MainActivity extends Activity {
         handlePendingDeepLink();
         handler.removeCallbacks(clock);
         handler.post(clock);
+        checkForUpdate(false);
+        presentUpdate();
     }
 
     @Override protected void onPause() {
+        foreground = false;
         handler.removeCallbacks(clock);
         preferences().unregisterOnSharedPreferenceChangeListener(prefsListener);
         CourseNames.preferences(this).unregisterOnSharedPreferenceChangeListener(courseNamesListener);
@@ -249,6 +273,8 @@ public final class MainActivity extends Activity {
         state.putBoolean("showGroups", showGroups);
         state.putBoolean("searchOpen", searchOpen);
         state.putString("searchQuery", searchQuery);
+        state.putString("calendarMonth", calendarMonth.toString());
+        state.putString("selectedCalendarDate", selectedCalendarDate.toString());
         super.onSaveInstanceState(state);
     }
 
@@ -263,6 +289,12 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == REQUEST_EXPORT || request == REQUEST_IMPORT) {
+            if (result == RESULT_OK && data != null && data.getData() != null) {
+                handleBackupFile(request, data.getData());
+            }
+            return;
+        }
         if (request != REQUEST_PROFILE_PHOTO || result != RESULT_OK) return;
         Uri photo = data == null ? null : data.getData();
         if (photo == null || !"content".equals(photo.getScheme())) {
@@ -278,6 +310,10 @@ public final class MainActivity extends Activity {
 
     private void captureDeepLink(Intent intent) {
         if (intent == null) return;
+        if (DeadlineWidget.ADD_TASK.equals(intent.getAction())) {
+            pendingWidgetAdd = true;
+            intent.setAction(null);
+        }
         String taskId = intent.getStringExtra(Reminders.EXTRA_TASK_ID);
         if (taskId != null && !taskId.isEmpty()) {
             pendingDeepLinkTaskId = taskId;
@@ -288,6 +324,14 @@ public final class MainActivity extends Activity {
     }
 
     private void handlePendingDeepLink() {
+        if (pendingWidgetAdd) {
+            pendingWidgetAdd = false;
+            activeTab = TAB_TASKS;
+            showGroups = false;
+            renderCurrentTab();
+            if (storageReadable) openTaskEditorSheet(null);
+            return;
+        }
         if (pendingDeepLinkTaskId == null) return;
         String targetId = pendingDeepLinkTaskId;
         boolean targetGroup = pendingDeepLinkGroup;
@@ -338,6 +382,7 @@ public final class MainActivity extends Activity {
     }
 
     private void applyThemeChange(UiTheme next, String snackbarMessage) {
+        DeadlineWidget.refresh(this);
         theme = next;
         dismissActiveSheet();
         buildShell();
@@ -1022,6 +1067,20 @@ public final class MainActivity extends Activity {
             sp.setMarginStart(dp(6));
             badges.addView(sourceBadge, sp);
         }
+        if (!task.checklist.isEmpty()) {
+            int doneSteps = 0;
+            for (ChecklistStep step : task.checklist) if (step.checked) doneSteps++;
+            boolean allStepsDone = doneSteps == task.checklist.size();
+            TextView checklistBadge = label("Checklist " + task.checklistProgress(), 12,
+                    allStepsDone ? theme.safe : theme.primary, true);
+            checklistBadge.setPadding(dp(7), dp(2), dp(7), dp(2));
+            checklistBadge.setBackground(UiTheme.rounded(this,
+                    allStepsDone ? theme.safeBg : theme.primarySoft, 8, 0, 0));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            clp.setMarginStart(dp(6));
+            badges.addView(checklistBadge, clp);
+        }
         if (task.muted && !task.done) {
             ImageView bellOff = UiTheme.iconView(this, R.drawable.ic_bell_off, theme.muted, 14);
             bellOff.setContentDescription("Alarm dibisukan");
@@ -1408,6 +1467,325 @@ public final class MainActivity extends Activity {
             }
         }
         addWithTopMargin(contentContainer, coursesCard, 8);
+        LinearLayout monthly = column();
+        monthly.setBackground(UiTheme.rounded(this, theme.surface, 16, theme.border, 1));
+        monthly.setClipToOutline(true);
+        renderMonthlyCalendar(monthly);
+        addWithTopMargin(contentContainer, monthly, 12);
+    }
+
+    private void renderMonthlyCalendar(LinearLayout monthly) {
+        monthly.removeAllViews();
+        ZoneId zone = ZoneId.systemDefault();
+        Map<LocalDate, List<Task>> byDate = new HashMap<>();
+        int monthTaskCount = 0;
+        for (Task task : tasks) {
+            LocalDate date = Instant.ofEpochMilli(task.deadline).atZone(zone).toLocalDate();
+            if (YearMonth.from(date).equals(calendarMonth)) {
+                byDate.computeIfAbsent(date, ignored -> new ArrayList<>()).add(task);
+                monthTaskCount++;
+            }
+        }
+        if (!YearMonth.from(selectedCalendarDate).equals(calendarMonth)) {
+            int clamped = Math.min(selectedCalendarDate.getDayOfMonth(),
+                    calendarMonth.lengthOfMonth());
+            selectedCalendarDate = calendarMonth.atDay(clamped);
+        }
+
+        // Tinted hero month header band
+        LinearLayout headerBand = row();
+        headerBand.setGravity(Gravity.CENTER_VERTICAL);
+        headerBand.setPadding(dp(14), dp(12), dp(12), dp(12));
+        headerBand.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{theme.heroStart, theme.heroEnd}));
+        LinearLayout headText = column();
+        String rawHeading = calendarMonth.format(
+                DateTimeFormatter.ofPattern("MMMM yyyy", Reminders.INDONESIAN));
+        String heading = rawHeading.isEmpty() ? rawHeading
+                : rawHeading.substring(0, 1).toUpperCase(Reminders.INDONESIAN)
+                + rawHeading.substring(1);
+        headText.addView(label(heading, 16, theme.heroText, true));
+        addWithTopMargin(headText, label(monthTaskCount + " tenggat bulan ini",
+                12, theme.heroMuted, false), 2);
+        headerBand.addView(headText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView todayBtn = label("Hari ini", 12, theme.text, true);
+        todayBtn.setGravity(Gravity.CENTER);
+        todayBtn.setMinimumHeight(dp(36));
+        todayBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        todayBtn.setBackground(UiTheme.ripple(this, theme.surface, 10, theme.heroBorder, theme.ripple));
+        todayBtn.setClickable(true);
+        todayBtn.setFocusable(true);
+        todayBtn.setOnClickListener(view -> {
+            calendarMonth = YearMonth.now();
+            selectedCalendarDate = LocalDate.now(zone);
+            renderMonthlyCalendar(monthly);
+        });
+        headerBand.addView(todayBtn);
+
+        FrameLayout prevBtn = calendarNavButton(R.drawable.ic_chevron_left, "Bulan sebelumnya", () -> {
+            calendarMonth = calendarMonth.minusMonths(1);
+            int clamped = Math.min(selectedCalendarDate.getDayOfMonth(), calendarMonth.lengthOfMonth());
+            selectedCalendarDate = calendarMonth.atDay(clamped);
+            renderMonthlyCalendar(monthly);
+        });
+        LinearLayout.LayoutParams prevP = new LinearLayout.LayoutParams(dp(36), dp(36));
+        prevP.setMarginStart(dp(6));
+        headerBand.addView(prevBtn, prevP);
+
+        FrameLayout nextBtn = calendarNavButton(R.drawable.ic_chevron_right, "Bulan berikutnya", () -> {
+            calendarMonth = calendarMonth.plusMonths(1);
+            int clamped = Math.min(selectedCalendarDate.getDayOfMonth(), calendarMonth.lengthOfMonth());
+            selectedCalendarDate = calendarMonth.atDay(clamped);
+            renderMonthlyCalendar(monthly);
+        });
+        LinearLayout.LayoutParams nextP = new LinearLayout.LayoutParams(dp(36), dp(36));
+        nextP.setMarginStart(dp(4));
+        headerBand.addView(nextBtn, nextP);
+        monthly.addView(headerBand);
+
+        View headerDiv = new View(this);
+        headerDiv.setBackgroundColor(theme.heroBorder);
+        monthly.addView(headerDiv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+
+        // Grid body
+        LinearLayout gridBody = column();
+        gridBody.setPadding(dp(10), dp(10), dp(10), dp(10));
+        LinearLayout weekdays = row();
+        for (String day : new String[]{"Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"}) {
+            TextView caption = label(day, 12, theme.muted, true);
+            caption.setGravity(Gravity.CENTER);
+            addWeighted(weekdays, caption, 0);
+        }
+        gridBody.addView(weekdays);
+
+        long now = System.currentTimeMillis();
+        int offset = calendarMonth.atDay(1).getDayOfWeek().getValue() - 1;
+        LocalDate today = LocalDate.now(zone);
+        int cells = ((offset + calendarMonth.lengthOfMonth() + 6) / 7) * 7;
+        LinearLayout week = null;
+        for (int i = 0; i < cells; i++) {
+            if (i % 7 == 0) {
+                week = row();
+                addWithTopMargin(gridBody, week, 2);
+            }
+            int day = i - offset + 1;
+            if (day < 1 || day > calendarMonth.lengthOfMonth()) {
+                addWeighted(week, new View(this), 0);
+                continue;
+            }
+            LocalDate date = calendarMonth.atDay(day);
+            List<Task> dayList = byDate.getOrDefault(date, Collections.emptyList());
+            int count = dayList.size();
+            boolean isToday = date.equals(today);
+            boolean isSelected = date.equals(selectedCalendarDate);
+
+            LinearLayout cell = column();
+            cell.setGravity(Gravity.CENTER);
+            cell.setMinimumHeight(dp(46));
+            cell.setPadding(dp(2), dp(3), dp(2), dp(3));
+            cell.setBackground(UiTheme.ripple(this,
+                    count >= 3 && !isSelected ? theme.urgentBg : 0x00000000,
+                    10, 0, theme.ripple));
+            cell.setContentDescription(TODAY.format(date) + ", " + count + " tugas");
+            cell.setClickable(true);
+            cell.setFocusable(true);
+            cell.setOnClickListener(view -> {
+                selectedCalendarDate = date;
+                renderMonthlyCalendar(monthly);
+                openCalendarDay(date);
+            });
+
+            TextView badge = label(String.valueOf(day), 12,
+                    isSelected ? theme.onPrimary
+                            : isToday ? theme.primary
+                            : count >= 3 ? theme.urgent : theme.text,
+                    isSelected || isToday || count >= 3);
+            badge.setGravity(Gravity.CENTER);
+            badge.setBackground(isSelected
+                    ? UiTheme.rounded(this, theme.primary, 99, 0, 0)
+                    : isToday
+                    ? UiTheme.rounded(this, theme.primarySoft, 99, theme.primary, 1)
+                    : null);
+            cell.addView(badge, new LinearLayout.LayoutParams(dp(28), dp(28)));
+
+            LinearLayout dots = row();
+            dots.setGravity(Gravity.CENTER);
+            int dotLimit = Math.min(3, count);
+            for (int d = 0; d < dotLimit; d++) {
+                Task item = dayList.get(d);
+                int dotColor = item.done ? theme.done
+                        : (item.deadline - now) <= 0 ? theme.overdue
+                        : (item.deadline - now) <= Task.URGENT_WINDOW ? theme.urgent
+                        : theme.primary;
+                View dot = new View(this);
+                dot.setBackground(UiTheme.rounded(this, dotColor, 99, 0, 0));
+                LinearLayout.LayoutParams dpParams = new LinearLayout.LayoutParams(dp(5), dp(5));
+                if (d > 0) dpParams.setMarginStart(dp(2));
+                dots.addView(dot, dpParams);
+            }
+            LinearLayout.LayoutParams dotsP = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(7));
+            dotsP.topMargin = dp(2);
+            cell.addView(dots, dotsP);
+
+            addWeighted(week, cell, 0);
+        }
+
+        // Compact 1-line legend
+        View legendDiv = new View(this);
+        legendDiv.setBackgroundColor(theme.border);
+        addWithTopMargin(gridBody, legendDiv, 8);
+        legendDiv.getLayoutParams().height = Math.max(1, dp(1));
+
+        LinearLayout legend = row();
+        legend.setGravity(Gravity.CENTER_VERTICAL);
+        legend.addView(calendarLegendItem("Aman", theme.primary));
+        LinearLayout urgentItem = calendarLegendItem("Mendesak", theme.urgent);
+        LinearLayout.LayoutParams uiP = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        uiP.setMarginStart(dp(12));
+        legend.addView(urgentItem, uiP);
+        LinearLayout overdueItem = calendarLegendItem("Lewat", theme.overdue);
+        LinearLayout.LayoutParams oiP = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        oiP.setMarginStart(dp(12));
+        legend.addView(overdueItem, oiP);
+        addWithTopMargin(gridBody, legend, 8);
+        monthly.addView(gridBody);
+
+        // Footer summary strip
+        View footDiv = new View(this);
+        footDiv.setBackgroundColor(theme.border);
+        monthly.addView(footDiv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+
+        List<Task> selTasks = byDate.getOrDefault(selectedCalendarDate, Collections.emptyList());
+        String shortLabel = selectedCalendarDate.format(
+                DateTimeFormatter.ofPattern("EEE, d MMM", Reminders.INDONESIAN));
+        LinearLayout footer = row();
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        footer.setPadding(dp(14), dp(11), dp(14), dp(11));
+        footer.setBackground(UiTheme.ripple(this, theme.surfaceAlt, 0, 0, theme.ripple));
+        footer.setClickable(true);
+        footer.setFocusable(true);
+        footer.setOnClickListener(view -> openCalendarDay(selectedCalendarDate));
+        footer.addView(label(shortLabel + " · " + selTasks.size() + " tugas",
+                12, theme.text, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        footer.addView(label("Lihat", 12, theme.primary, true));
+        ImageView fChev = UiTheme.iconView(this, R.drawable.ic_chevron_right, theme.primary, 14);
+        LinearLayout.LayoutParams fcP = new LinearLayout.LayoutParams(dp(14), dp(14));
+        fcP.setMarginStart(dp(4));
+        footer.addView(fChev, fcP);
+        monthly.addView(footer);
+    }
+
+    private FrameLayout calendarNavButton(int iconResId, String description, Runnable action) {
+        FrameLayout btn = new FrameLayout(this);
+        btn.setBackground(UiTheme.ripple(this, theme.surface, 10, theme.heroBorder, theme.ripple));
+        btn.setClickable(true);
+        btn.setFocusable(true);
+        btn.setContentDescription(description);
+        btn.addView(UiTheme.iconView(this, iconResId, theme.text, 16),
+                new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER));
+        btn.setOnClickListener(view -> action.run());
+        return btn;
+    }
+
+    private LinearLayout calendarLegendItem(String text, int dotColor) {
+        LinearLayout item = row();
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        View dot = new View(this);
+        dot.setBackground(UiTheme.rounded(this, dotColor, 99, 0, 0));
+        item.addView(dot, new LinearLayout.LayoutParams(dp(6), dp(6)));
+        TextView lbl = label(text, 12, theme.muted, false);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMarginStart(dp(5));
+        item.addView(lbl, lp);
+        return item;
+    }
+
+    private void openCalendarDay(LocalDate date) {
+        LinearLayout content = column();
+        ZoneId zone = ZoneId.systemDefault();
+        List<Task> dayTasks = new ArrayList<>();
+        for (Task task : tasks) {
+            if (Instant.ofEpochMilli(task.deadline).atZone(zone).toLocalDate().equals(date)) {
+                dayTasks.add(task);
+            }
+        }
+        dayTasks.sort(Comparator.comparingLong(task -> task.deadline));
+
+        LinearLayout header = row();
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(label(TODAY.format(date), 17, theme.text, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView countPill = label(dayTasks.size() + " tugas", 12,
+                dayTasks.size() >= 3 ? theme.urgent : theme.primary, true);
+        countPill.setPadding(dp(9), dp(4), dp(9), dp(4));
+        countPill.setBackground(UiTheme.rounded(this,
+                dayTasks.size() >= 3 ? theme.urgentBg : theme.primarySoft, 99, 0, 0));
+        header.addView(countPill);
+        content.addView(header);
+
+        Dialog dialog = BottomSheets.create(this, theme, content);
+        if (dayTasks.isEmpty()) {
+            LinearLayout empty = column();
+            empty.setPadding(dp(14), dp(14), dp(14), dp(14));
+            empty.setBackground(UiTheme.rounded(this, theme.surfaceAlt, 12, theme.border, 1));
+            empty.addView(label("Tidak ada tugas pada tanggal ini.", 13, theme.muted, false));
+            addWithTopMargin(content, empty, 10);
+        }
+        long now = System.currentTimeMillis();
+        DateTimeFormatter timeFormat = DateTimeFormatter.ofPattern("HH.mm", Reminders.INDONESIAN);
+        for (Task task : dayTasks) {
+            int stripeColor = urgencyColor(task, task.deadline - now);
+            LinearLayout item = row();
+            item.setGravity(Gravity.CENTER_VERTICAL);
+            item.setMinimumHeight(dp(52));
+            item.setBackground(UiTheme.ripple(this, theme.surfaceAlt, 12, 0, theme.ripple));
+            item.setClipToOutline(true);
+            item.setClickable(true);
+            item.setFocusable(true);
+            item.setOnClickListener(view -> openTaskDetailSheet(task));
+
+            View stripe = new View(this);
+            stripe.setBackgroundColor(stripeColor);
+            item.addView(stripe, new LinearLayout.LayoutParams(dp(4), ViewGroup.LayoutParams.MATCH_PARENT));
+
+            LinearLayout info = column();
+            info.setPadding(dp(10), dp(9), dp(8), dp(9));
+            TextView tTitle = label(task.title, 13, theme.text, true);
+            tTitle.setMaxLines(1);
+            tTitle.setEllipsize(TextUtils.TruncateAt.END);
+            info.addView(tTitle);
+            String course = courseLabel(task);
+            if (!course.isEmpty()) {
+                TextView tCourse = label(course, 12, theme.muted, false);
+                tCourse.setMaxLines(1);
+                tCourse.setEllipsize(TextUtils.TruncateAt.END);
+                addWithTopMargin(info, tCourse, 1);
+            }
+            item.addView(info, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            String rightText = task.done ? "Selesai"
+                    : timeFormat.format(Instant.ofEpochMilli(task.deadline).atZone(zone));
+            TextView timeLabel = label(rightText, 12, stripeColor, true);
+            timeLabel.setPadding(0, 0, dp(12), 0);
+            item.addView(timeLabel);
+            addWithTopMargin(content, item, 8);
+        }
+
+        addWithTopMargin(content, actionButton("Tambah tugas di tanggal ini", true,
+                () -> openTaskEditorSheet(null, date)), 14);
+        addWithTopMargin(content, actionButton("Tutup", false, dialog::dismiss), 8);
+        showSheet(dialog);
     }
 
     // ==================== TAB 2: PENGINGAT & PROFIL ====================
@@ -1577,6 +1955,500 @@ public final class MainActivity extends Activity {
             }
         }), 12);
         addWithTopMargin(contentContainer, schedCard, 12);
+        renderDailySummarySettings();
+        renderBackupSettings();
+        renderUpdateSettings();
+    }
+
+    private void renderUpdateSettings() {
+        LinearLayout updCard = card(theme.surface, theme.border);
+        String versionName = "1.4";
+        try {
+            String pkgVer = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            if (pkgVer != null && !pkgVer.trim().isEmpty()) versionName = pkgVer.trim();
+        } catch (PackageManager.NameNotFoundException ignored) {
+            // Keep default label if package info is unavailable.
+        }
+
+        LinearLayout header = row();
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout headText = column();
+        headText.addView(label("Pembaruan Aplikasi", 15, theme.text, true));
+        addWithTopMargin(headText, label(checkingUpdate
+                ? "Memeriksa rilis di GitHub…"
+                : "Dicek otomatis maks. 1× per hari", 12, theme.muted, false), 2);
+        header.addView(headText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView versionPill = label("v" + versionName, 12, theme.primary, true);
+        versionPill.setPadding(dp(9), dp(4), dp(9), dp(4));
+        versionPill.setBackground(UiTheme.rounded(this, theme.primarySoft, 99, 0, 0));
+        header.addView(versionPill);
+        updCard.addView(header);
+
+        if (lastFoundUpdate != null) {
+            UpdateCheck available = lastFoundUpdate;
+            LinearLayout banner = row();
+            banner.setGravity(Gravity.CENTER_VERTICAL);
+            banner.setPadding(dp(12), dp(12), dp(12), dp(12));
+            banner.setBackground(UiTheme.heroBackground(this, theme));
+            banner.setClickable(true);
+            banner.setFocusable(true);
+            banner.setOnClickListener(view -> showUpdateSheet(available));
+            banner.addView(label(available.version + " tersedia · Lihat catatan rilis",
+                    13, theme.heroText, true),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            ImageView chev = UiTheme.iconView(this, R.drawable.ic_chevron_right, theme.heroAccent, 16);
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(dp(16), dp(16));
+            cp.setMarginStart(dp(8));
+            banner.addView(chev, cp);
+            addWithTopMargin(updCard, banner, 10);
+        }
+
+        LinearLayout checkBtn = row();
+        checkBtn.setGravity(Gravity.CENTER);
+        checkBtn.setMinimumHeight(dp(46));
+        checkBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
+        checkBtn.setBackground(UiTheme.ripple(this, theme.surfaceAlt, 12, theme.border, theme.ripple));
+        checkBtn.setClickable(!checkingUpdate);
+        checkBtn.setFocusable(!checkingUpdate);
+        checkBtn.setAlpha(checkingUpdate ? 0.65f : 1f);
+        checkBtn.setOnClickListener(view -> {
+            if (!checkingUpdate) checkForUpdate(true);
+        });
+        checkBtn.addView(UiTheme.iconView(this, R.drawable.ic_sync, theme.text, 16));
+        TextView checkLabel = label(checkingUpdate ? "Memeriksa…" : "Cek update",
+                14, theme.text, true);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.setMarginStart(dp(8));
+        checkBtn.addView(checkLabel, clp);
+        addWithTopMargin(updCard, checkBtn, 10);
+
+        addWithTopMargin(contentContainer, updCard, 12);
+    }
+
+    private void checkForUpdate(boolean manual) {
+        long day = LocalDate.now().toEpochDay();
+        if (!manual && preferences().getLong(UPDATE_CHECK_DAY, Long.MIN_VALUE) == day) return;
+        if (manual) {
+            manualUpdateRequested = true;
+            showSnackbar("Memeriksa update…", null, null);
+        }
+        if (checkingUpdate) return;
+        checkingUpdate = true;
+        preferences().edit().putLong(UPDATE_CHECK_DAY, day).apply();
+        if (activeTab == TAB_SETTINGS) renderCurrentTab();
+        UPDATE_IO.execute(() -> {
+            UpdateCheck release = null;
+            String message;
+            try {
+                String current = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+                UpdateCheck latest = UpdateCheck.fetch();
+                if (latest == null) {
+                    message = "Belum ada rilis stabil di GitHub.";
+                } else if (UpdateCheck.compareVersions(latest.version, current) > 0) {
+                    release = latest;
+                    message = null;
+                } else {
+                    message = "DueKu sudah menggunakan versi terbaru.";
+                }
+            } catch (IOException | JSONException | PackageManager.NameNotFoundException error) {
+                message = "Update belum dapat diperiksa. Cek koneksi internet.";
+            }
+            UpdateCheck result = release;
+            String feedback = message;
+            handler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                checkingUpdate = false;
+                boolean report = manualUpdateRequested;
+                manualUpdateRequested = false;
+                if (result != null) {
+                    lastFoundUpdate = result;
+                    pendingUpdate = result;
+                    if (activeTab == TAB_SETTINGS) renderCurrentTab();
+                    presentUpdate();
+                } else {
+                    if (activeTab == TAB_SETTINGS) renderCurrentTab();
+                    if (report && feedback != null) showSnackbar(feedback, null, null);
+                }
+            });
+        });
+    }
+
+    private void presentUpdate() {
+        if (!foreground || activeSheet != null || pendingUpdate == null) return;
+        UpdateCheck update = pendingUpdate;
+        pendingUpdate = null;
+        showUpdateSheet(update);
+    }
+
+    private void showUpdateSheet(UpdateCheck update) {
+        LinearLayout content = column();
+        LinearLayout header = row();
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout headText = column();
+        headText.addView(label("DueKu " + update.version + " tersedia", 18, theme.text, true));
+        addWithTopMargin(headText, label("Rilis GitHub", 12, theme.muted, false), 2);
+        header.addView(headText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView newPill = label("Versi baru", 12, theme.safe, true);
+        newPill.setPadding(dp(9), dp(4), dp(9), dp(4));
+        newPill.setBackground(UiTheme.rounded(this, theme.safeBg, 99, 0, 0));
+        header.addView(newPill);
+        content.addView(header);
+
+        String notes = update.notes.trim();
+        if (notes.length() > 10_000) notes = notes.substring(0, 10_000) + "…";
+        LinearLayout notesBox = column();
+        notesBox.setPadding(dp(12), dp(12), dp(12), dp(12));
+        notesBox.setBackground(UiTheme.rounded(this, theme.surfaceAlt, 12, theme.border, 1));
+        notesBox.addView(label(notes.isEmpty() ? "Catatan rilis tersedia di GitHub." : notes,
+                13, theme.text, false));
+        addWithTopMargin(content, notesBox, 12);
+
+        Dialog dialog = BottomSheets.create(this, theme, content);
+        addWithTopMargin(content, actionButton("Unduh di GitHub", true, () -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(update.url)));
+                dialog.dismiss();
+            } catch (ActivityNotFoundException error) {
+                showSnackbar("Browser tidak tersedia.", null, null);
+            }
+        }), 14);
+        addWithTopMargin(content, actionButton("Nanti", false, dialog::dismiss), 8);
+        showSheet(dialog);
+    }
+
+    private void openBackupPicker(boolean export) {
+        Intent intent = new Intent(export ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(export ? "application/json" : "*/*");
+        if (export) intent.putExtra(Intent.EXTRA_TITLE, "dueku-backup-" + LocalDate.now() + ".json");
+        try {
+            startActivityForResult(intent, export ? REQUEST_EXPORT : REQUEST_IMPORT);
+        } catch (ActivityNotFoundException error) {
+            showSnackbar("Pemilih file tidak tersedia.", null, null);
+        }
+    }
+
+    private FrameLayout buildPillSwitch(boolean checked, String description, Runnable onToggle) {
+        FrameLayout hit = new FrameLayout(this);
+        hit.setClickable(true);
+        hit.setFocusable(true);
+        hit.setContentDescription(description);
+        hit.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+        hit.setOnClickListener(view -> onToggle.run());
+
+        FrameLayout track = new FrameLayout(this);
+        track.setPadding(dp(3), dp(3), dp(3), dp(3));
+        track.setBackground(UiTheme.rounded(this,
+                checked ? theme.primary : theme.chipBg, 99,
+                checked ? theme.primary : theme.border, 1));
+        hit.addView(track, new FrameLayout.LayoutParams(dp(46), dp(26), Gravity.CENTER));
+
+        View thumb = new View(this);
+        thumb.setBackground(UiTheme.rounded(this, 0xFFFFFFFF, 99, 0, 0));
+        track.addView(thumb, new FrameLayout.LayoutParams(dp(20), dp(20),
+                Gravity.CENTER_VERTICAL | (checked ? Gravity.END : Gravity.START)));
+        return hit;
+    }
+
+    private void renderDailySummarySettings() {
+        LinearLayout summary = card(theme.surface, theme.border);
+        boolean enabled = DailySummary.enabled(this);
+        int minutes = DailySummary.minutes(this);
+        String time = String.format(Locale.ROOT, "%02d.%02d", minutes / 60, minutes % 60);
+
+        LinearLayout header = row();
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout iconBox = new FrameLayout(this);
+        iconBox.setBackground(UiTheme.rounded(this, enabled ? theme.primarySoft : theme.chipBg, 10, 0, 0));
+        iconBox.addView(UiTheme.iconView(this, R.drawable.ic_sun,
+                enabled ? theme.primary : theme.muted, 18),
+                new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
+        header.addView(iconBox, new LinearLayout.LayoutParams(dp(36), dp(36)));
+
+        LinearLayout textCol = column();
+        textCol.addView(label("Ringkasan Harian", 15, theme.text, true));
+        addWithTopMargin(textCol, label(enabled
+                ? "Aktif · " + time + " WIB setiap hari"
+                : "Nonaktif sementara", 12, theme.muted, false), 2);
+        LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textParams.setMarginStart(dp(12));
+        header.addView(textCol, textParams);
+
+        header.addView(buildPillSwitch(enabled,
+                enabled ? "Nonaktifkan ringkasan harian" : "Aktifkan ringkasan harian", () -> {
+                    preferences().edit().putBoolean(DailySummary.ENABLED, !enabled).apply();
+                    DailySummary.schedule(this);
+                    renderCurrentTab();
+                }));
+        summary.addView(header);
+
+        LinearLayout tray = row();
+        tray.setPadding(dp(4), dp(4), dp(4), dp(4));
+        tray.setBackground(UiTheme.rounded(this, theme.bg, 14, theme.border, 1));
+        int[] presets = {6 * 60 + 30, 7 * 60, 8 * 60, 20 * 60};
+        for (int i = 0; i < presets.length; i++) {
+            final int preset = presets[i];
+            final String presetLabel = String.format(Locale.ROOT, "%02d.%02d",
+                    preset / 60, preset % 60);
+            boolean active = minutes == preset;
+            TextView chip = label(presetLabel, 12, active ? theme.onPrimary : theme.muted, true);
+            chip.setGravity(Gravity.CENTER);
+            chip.setMinimumHeight(dp(40));
+            chip.setPadding(dp(4), dp(8), dp(4), dp(8));
+            chip.setBackground(UiTheme.ripple(this, active ? theme.primary : 0x00000000,
+                    10, 0, theme.ripple));
+            chip.setClickable(true);
+            chip.setFocusable(true);
+            chip.setSelected(active);
+            chip.setOnClickListener(view -> {
+                preferences().edit().putInt(DailySummary.MINUTES, preset).apply();
+                DailySummary.schedule(this);
+                renderCurrentTab();
+                showSnackbar("Jam ringkasan harian: " + presetLabel + " WIB", null, null);
+            });
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) cp.setMarginStart(dp(4));
+            tray.addView(chip, cp);
+        }
+        addWithTopMargin(summary, tray, 12);
+
+        LinearLayout customRow = row();
+        customRow.setGravity(Gravity.CENTER_VERTICAL);
+        customRow.addView(label("Atau pilih jam lainnya", 12, theme.muted, false),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView chooseTime = label(time + " WIB · Ubah", 12, theme.primary, true);
+        chooseTime.setGravity(Gravity.CENTER);
+        chooseTime.setMinimumHeight(dp(36));
+        chooseTime.setPadding(dp(10), dp(6), dp(10), dp(6));
+        chooseTime.setBackground(UiTheme.ripple(this, theme.primarySoft, 10, 0, theme.ripple));
+        chooseTime.setContentDescription("Ubah jam ringkasan harian, " + time);
+        chooseTime.setClickable(true);
+        chooseTime.setFocusable(true);
+        chooseTime.setOnClickListener(view -> new TimePickerDialog(this, theme.dialogTheme,
+                (picker, hour, minute) -> {
+                    preferences().edit().putInt(DailySummary.MINUTES, hour * 60 + minute).apply();
+                    DailySummary.schedule(this);
+                    renderCurrentTab();
+                }, minutes / 60, minutes % 60, true).show());
+        customRow.addView(chooseTime);
+        addWithTopMargin(summary, customRow, 10);
+
+        addWithTopMargin(contentContainer, summary, 12);
+    }
+
+    private void handleBackupFile(int request, Uri uri) {
+        if (request == REQUEST_EXPORT) {
+            final byte[] data;
+            try {
+                data = BackupData.snapshot(this);
+            } catch (IOException | JSONException | IllegalStateException error) {
+                showSnackbar("Data tidak dapat diekspor.", null, null);
+                return;
+            }
+            BACKUP_IO.execute(() -> {
+                try {
+                    BackupData.write(getApplicationContext(), uri, data);
+                    backupMessage("Cadangan berhasil diekspor.");
+                } catch (IOException | SecurityException error) {
+                    backupMessage("File cadangan tidak dapat ditulis.");
+                }
+            });
+        } else {
+            BACKUP_IO.execute(() -> {
+                try {
+                    BackupData backup = BackupData.read(getApplicationContext(), uri);
+                    handler.post(() -> {
+                        if (!isFinishing() && !isDestroyed()) showImportOptions(backup, false);
+                    });
+                } catch (BackupData.UnsupportedVersion error) {
+                    backupMessage("Versi file cadangan tidak didukung.");
+                } catch (IOException | JSONException | RuntimeException error) {
+                    backupMessage("File cadangan rusak atau tidak dapat dibaca.");
+                }
+            });
+        }
+    }
+
+    private void backupMessage(String message) {
+        handler.post(() -> {
+            if (!isFinishing() && !isDestroyed()) showSnackbar(message, null, null);
+        });
+    }
+
+    private void renderBackupSettings() {
+        LinearLayout backup = card(theme.surface, theme.border);
+        LinearLayout header = row();
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout headerText = column();
+        headerText.addView(label("Cadangan Data", 15, theme.text, true));
+        addWithTopMargin(headerText,
+                label("Pindahkan atau pulihkan data lokal DueKu", 12, theme.muted, false), 2);
+        header.addView(headerText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView formatPill = label("JSON · maks. 8 MB", 11, theme.muted, true);
+        formatPill.setPadding(dp(8), dp(3), dp(8), dp(3));
+        formatPill.setBackground(UiTheme.rounded(this, theme.surfaceAlt, 99, theme.border, 1));
+        LinearLayout.LayoutParams pillParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pillParams.setMarginStart(dp(8));
+        header.addView(formatPill, pillParams);
+        backup.addView(header);
+
+        LinearLayout tiles = row();
+        LinearLayout exportTile = backupActionTile(
+                R.drawable.ic_download, theme.surface, theme.text,
+                theme.surfaceAlt, theme.border,
+                "Ekspor JSON", theme.text, "Simpan salinan",
+                () -> openBackupPicker(true));
+        LinearLayout importTile = backupActionTile(
+                R.drawable.ic_upload, theme.primary, theme.onPrimary,
+                theme.primarySoft, theme.primary,
+                "Impor JSON", theme.primary, "Gabung / ganti",
+                () -> openBackupPicker(false));
+        addWeighted(tiles, exportTile, 0);
+        addWeighted(tiles, importTile, 8);
+        addWithTopMargin(backup, tiles, 12);
+        addWithTopMargin(contentContainer, backup, 12);
+    }
+
+    private LinearLayout backupActionTile(int iconResId, int iconBg, int iconTint,
+            int tileBg, int tileStroke, String title, int titleColor, String subtitle,
+            Runnable onClick) {
+        LinearLayout tile = column();
+        tile.setMinimumHeight(dp(92));
+        tile.setPadding(dp(12), dp(12), dp(12), dp(12));
+        tile.setBackground(UiTheme.ripple(this, tileBg, 12, tileStroke, theme.ripple));
+        tile.setClickable(true);
+        tile.setFocusable(true);
+        tile.setOnClickListener(view -> onClick.run());
+
+        FrameLayout iconBox = new FrameLayout(this);
+        iconBox.setBackground(UiTheme.rounded(this, iconBg, 10, 0, 0));
+        iconBox.addView(UiTheme.iconView(this, iconResId, iconTint, 18),
+                new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
+        tile.addView(iconBox, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        addWithTopMargin(tile, label(title, 13, titleColor, true), 8);
+        addWithTopMargin(tile, label(subtitle, 12, theme.muted, false), 2);
+        return tile;
+    }
+
+    private void showImportOptions(BackupData backup, boolean confirmReplace) {
+        LinearLayout content = column();
+        Dialog dialog = BottomSheets.create(this, theme, content);
+        if (confirmReplace) {
+            content.addView(label("Ganti Data DueKu?", 18, theme.text, true));
+            LinearLayout warning = row();
+            warning.setGravity(Gravity.TOP);
+            warning.setPadding(dp(12), dp(12), dp(12), dp(12));
+            warning.setBackground(UiTheme.rounded(this, theme.overdueBg, 12, theme.overdueBorder, 1));
+            ImageView warnIcon = UiTheme.iconView(this, R.drawable.ic_alert, theme.overdue, 18);
+            LinearLayout.LayoutParams wiParams = new LinearLayout.LayoutParams(dp(18), dp(18));
+            wiParams.topMargin = dp(1);
+            warning.addView(warnIcon, wiParams);
+            TextView warnText = label(
+                    "Seluruh tugas dan pengaturan yang tercakup akan digantikan dengan file cadangan. Tindakan ini tidak bisa dibatalkan.",
+                    13, theme.overdue, false);
+            LinearLayout.LayoutParams wtParams = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            wtParams.setMarginStart(dp(10));
+            warning.addView(warnText, wtParams);
+            addWithTopMargin(content, warning, 10);
+
+            TextView replaceBtn = label("Ya, ganti data", 14, 0xFFFFFFFF, true);
+            replaceBtn.setGravity(Gravity.CENTER);
+            replaceBtn.setMinimumHeight(dp(48));
+            replaceBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
+            replaceBtn.setBackground(UiTheme.ripple(this, theme.overdue, 12, 0, theme.ripple));
+            replaceBtn.setClickable(true);
+            replaceBtn.setFocusable(true);
+            replaceBtn.setOnClickListener(view -> restoreBackup(backup, true));
+            addWithTopMargin(content, replaceBtn, 12);
+            addWithTopMargin(content, actionButton("Batal", false,
+                    () -> showImportOptions(backup, false)), 8);
+        } else {
+            content.addView(label("Impor Data", 18, theme.text, true));
+            addWithTopMargin(content,
+                    label("Pilih cara memulihkan isi file cadangan:", 13, theme.muted, false), 4);
+
+            LinearLayout summary = row();
+            summary.setGravity(Gravity.CENTER_VERTICAL);
+            summary.setPadding(dp(12), dp(9), dp(12), dp(9));
+            summary.setBackground(UiTheme.rounded(this, theme.surfaceAlt, 12, theme.border, 1));
+            summary.addView(label(backup.tasks.size() + " tugas · "
+                    + backup.manualCourseCount() + " matkul manual · Pengaturan",
+                    12, theme.muted, false),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            summary.addView(label("v1", 12, theme.text, true));
+            addWithTopMargin(content, summary, 10);
+
+            LinearLayout mergeCard = column();
+            mergeCard.setPadding(dp(14), dp(14), dp(14), dp(14));
+            mergeCard.setBackground(UiTheme.ripple(this, theme.primarySoft, 14, theme.primary, theme.ripple));
+            mergeCard.setClickable(true);
+            mergeCard.setFocusable(true);
+            mergeCard.setOnClickListener(view -> restoreBackup(backup, false));
+            LinearLayout mergeTop = row();
+            mergeTop.setGravity(Gravity.CENTER_VERTICAL);
+            mergeTop.addView(label("Gabung", 14, theme.primary, true),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView recPill = label("Disarankan", 11, theme.safe, true);
+            recPill.setPadding(dp(8), dp(3), dp(8), dp(3));
+            recPill.setBackground(UiTheme.rounded(this, theme.safeBg, 99, 0, 0));
+            mergeTop.addView(recPill);
+            mergeCard.addView(mergeTop);
+            addWithTopMargin(mergeCard,
+                    label("Pertahankan tugas di HP jika ID sama, lalu tambahkan tugas baru dari file cadangan.",
+                            12, theme.muted, false), 4);
+            addWithTopMargin(content, mergeCard, 12);
+
+            LinearLayout replaceCard = column();
+            replaceCard.setPadding(dp(14), dp(14), dp(14), dp(14));
+            replaceCard.setBackground(UiTheme.ripple(this, theme.surface, 14, theme.overdueBorder, theme.ripple));
+            replaceCard.setClickable(true);
+            replaceCard.setFocusable(true);
+            replaceCard.setOnClickListener(view -> showImportOptions(backup, true));
+            LinearLayout replaceTop = row();
+            replaceTop.setGravity(Gravity.CENTER_VERTICAL);
+            replaceTop.addView(UiTheme.iconView(this, R.drawable.ic_alert, theme.overdue, 16));
+            TextView replaceTitle = label("Ganti semua", 14, theme.overdue, true);
+            LinearLayout.LayoutParams rtParams = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            rtParams.setMarginStart(dp(6));
+            replaceTop.addView(replaceTitle, rtParams);
+            replaceTop.addView(label("Konfirmasi 2 langkah", 11, theme.muted, true));
+            replaceCard.addView(replaceTop);
+            addWithTopMargin(replaceCard,
+                    label("Hapus data saat ini dan gantikan seluruhnya dengan isi cadangan.",
+                            12, theme.muted, false), 4);
+            addWithTopMargin(content, replaceCard, 8);
+
+            addWithTopMargin(content, actionButton("Batal", false, dialog::dismiss), 10);
+        }
+        showSheet(dialog);
+    }
+
+    private void restoreBackup(BackupData backup, boolean replace) {
+        dismissActiveSheet();
+        try {
+            List<Task> previous = store.read();
+            if (!backup.restore(this, replace)) {
+                showSnackbar("Data cadangan belum dapat disimpan.", null, null);
+                return;
+            }
+            dismissSnackbar();
+            if (replace) for (Task task : previous) Reminders.clearTaskNotification(this, task.id);
+            refreshReminders();
+            CourseNames.resolve(this, tasks);
+            DailySummary.schedule(this);
+            applyThemeChange(UiTheme.resolve(this), "Data cadangan berhasil diimpor.");
+        } catch (IllegalStateException error) {
+            showSnackbar("Data cadangan belum dapat disimpan.", null, null);
+        }
     }
 
     private TextView themeOption(String title, String mode, String currentPref) {
@@ -1747,6 +2619,7 @@ public final class MainActivity extends Activity {
             profileSheetInitials = null;
             profileSheetChoose = null;
             profileSheetRemove = null;
+            handler.post(this::presentUpdate);
         });
         dialog.show();
     }
@@ -1759,6 +2632,10 @@ public final class MainActivity extends Activity {
     }
 
     private void openTaskEditorSheet(Task existing) {
+        openTaskEditorSheet(existing, null);
+    }
+
+    private void openTaskEditorSheet(Task existing, LocalDate requestedDate) {
         LinearLayout content = column();
         LinearLayout head = row();
         head.setGravity(Gravity.CENTER_VERTICAL);
@@ -1806,6 +2683,9 @@ public final class MainActivity extends Activity {
         // Quick deadline presets
         addWithTopMargin(content, label("Tenggat cepat", 13, theme.muted, true), 12);
         long initial = existing == null ? defaultEndOfDayMillis(0) : existing.deadline;
+        if (requestedDate != null) {
+            initial = requestedDate.atTime(23, 59).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        }
         final long[] deadline = {initial - initial % 60_000};
         final TextView dateButton = actionButton(Reminders.formatDeadline(deadline[0]), false, () -> {});
 
@@ -1850,7 +2730,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             boolean newDeadline = existing == null || existing.deadline != deadline[0];
-            if (newDeadline && deadline[0] <= System.currentTimeMillis()) {
+            if (requestedDate == null && newDeadline && deadline[0] <= System.currentTimeMillis()) {
                 showSnackbar("Pilih tenggat yang masih akan datang.", null, null);
                 return;
             }
@@ -1965,20 +2845,248 @@ public final class MainActivity extends Activity {
                         dialog.dismiss();
                         openNotesSheet(task);
                     }), 8);
+            addWithTopMargin(content, buildChecklistDetailRow(task), 8);
         } else {
             addWithTopMargin(content, BottomSheets.actionRow(this, theme, R.drawable.ic_edit,
                     "Edit Tugas", false, () -> {
                         dialog.dismiss();
                         openTaskEditorSheet(task);
                     }), 8);
+            addWithTopMargin(content, buildChecklistDetailRow(task), 8);
+            View dangerDiv = new View(this);
+            dangerDiv.setBackgroundColor(theme.border);
+            addWithTopMargin(content, dangerDiv, 10);
+            dangerDiv.getLayoutParams().height = Math.max(1, dp(1));
             addWithTopMargin(content, BottomSheets.actionRow(this, theme, R.drawable.ic_trash,
                     "Hapus Tugas", true, () -> {
                         dialog.dismiss();
                         confirmDelete(task);
-                    }), 8);
+                    }), 10);
         }
 
         showSheet(dialog);
+    }
+
+    private LinearLayout buildChecklistDetailRow(Task task) {
+        int doneSteps = 0;
+        for (ChecklistStep step : task.checklist) if (step.checked) doneSteps++;
+        boolean allDone = !task.checklist.isEmpty() && doneSteps == task.checklist.size();
+
+        LinearLayout item = row();
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        item.setMinimumHeight(dp(48));
+        item.setPadding(dp(14), dp(10), dp(14), dp(10));
+        item.setBackground(UiTheme.ripple(this, theme.primarySoft, 12, theme.primary, theme.ripple));
+        item.setClickable(true);
+        item.setFocusable(true);
+        item.setOnClickListener(view -> openChecklist(task.id));
+
+        item.addView(UiTheme.iconView(this, R.drawable.ic_tasks, theme.primary, 20));
+        TextView title = label("Checklist", 14, theme.primary, true);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tp.setMarginStart(dp(12));
+        item.addView(title, tp);
+
+        if (!task.checklist.isEmpty()) {
+            TextView pill = label(task.checklistProgress(), 12,
+                    allDone ? theme.safe : theme.primary, true);
+            pill.setPadding(dp(8), dp(3), dp(8), dp(3));
+            pill.setBackground(UiTheme.rounded(this,
+                    allDone ? theme.safeBg : theme.surface, 99, 0, 0));
+            item.addView(pill);
+        }
+        ImageView chevron = UiTheme.iconView(this, R.drawable.ic_chevron_right, theme.primary, 16);
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(dp(16), dp(16));
+        cp.setMarginStart(dp(6));
+        item.addView(chevron, cp);
+        return item;
+    }
+
+    private Task taskById(String id) {
+        for (Task task : tasks) if (task.id.equals(id)) return task;
+        return null;
+    }
+
+    private void openChecklist(String taskId) {
+        Task task = taskById(taskId);
+        if (task == null) return;
+        int done = 0;
+        for (ChecklistStep step : task.checklist) if (step.checked) done++;
+        int total = task.checklist.size();
+        int pct = total == 0 ? 0 : Math.round((done * 100f) / total);
+        boolean allDone = total > 0 && done == total;
+
+        LinearLayout content = column();
+        content.addView(label("Checklist", 18, theme.text, true));
+        addWithTopMargin(content, label(task.title, 13, theme.muted, false), 2);
+
+        // Hero progress banner
+        LinearLayout banner = column();
+        banner.setPadding(dp(14), dp(12), dp(14), dp(12));
+        banner.setBackground(UiTheme.heroBackground(this, theme));
+        LinearLayout bTop = row();
+        bTop.setGravity(Gravity.CENTER_VERTICAL);
+        String statusHeadline = allDone ? "Semua langkah selesai"
+                : total == 0 ? "Belum ada langkah" : pct + "% selesai";
+        bTop.addView(label(statusHeadline, 13, theme.heroText, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bTop.addView(label(done + " dari " + total + " langkah", 12, theme.heroMuted, true));
+        banner.addView(bTop);
+
+        LinearLayout track = row();
+        track.setBackground(UiTheme.rounded(this, theme.heroTrack, 99, 0, 0));
+        track.setClipToOutline(true);
+        if (total > 0 && done > 0) {
+            View fill = new View(this);
+            fill.setBackground(UiTheme.rounded(this, allDone ? theme.safe : theme.heroAccent, 99, 0, 0));
+            track.addView(fill, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, (float) done));
+            if (done < total) {
+                track.addView(new View(this), new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.MATCH_PARENT, (float) (total - done)));
+            }
+        }
+        LinearLayout.LayoutParams trackParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
+        trackParams.topMargin = dp(8);
+        banner.addView(track, trackParams);
+        addWithTopMargin(content, banner, 12);
+
+        if (task.checklist.isEmpty()) {
+            LinearLayout empty = column();
+            empty.setPadding(dp(14), dp(14), dp(14), dp(14));
+            empty.setBackground(UiTheme.rounded(this, theme.surfaceAlt, 12, theme.border, 1));
+            empty.addView(label("Tambahkan langkah kecil agar tugas lebih mudah dicicil.",
+                    13, theme.muted, false));
+            addWithTopMargin(content, empty, 10);
+        }
+
+        for (ChecklistStep step : task.checklist) {
+            LinearLayout item = row();
+            item.setGravity(Gravity.CENTER_VERTICAL);
+            item.setPadding(dp(4), dp(6), dp(6), dp(6));
+            item.setBackground(UiTheme.rounded(this, theme.surfaceAlt, 12, theme.border, 1));
+
+            FrameLayout checkHit = new FrameLayout(this);
+            checkHit.setClickable(true);
+            checkHit.setFocusable(true);
+            checkHit.setContentDescription((step.checked ? "Sudah dicentang, " : "Belum dicentang, ")
+                    + step.title);
+            View circleBg = new View(this);
+            circleBg.setBackground(UiTheme.rounded(this,
+                    step.checked ? theme.done : 0x00000000, 99,
+                    step.checked ? theme.done : theme.border, 2));
+            checkHit.addView(circleBg, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
+            if (step.checked) {
+                checkHit.addView(UiTheme.iconView(this, R.drawable.ic_check, theme.onPrimary, 14),
+                        new FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER));
+            }
+            checkHit.setOnClickListener(view ->
+                    changeChecklist(taskId, step.id, ChecklistStep::toggle, null));
+            item.addView(checkHit, new LinearLayout.LayoutParams(dp(48), dp(48)));
+
+            LinearLayout info = column();
+            info.setPadding(dp(4), dp(4), dp(4), dp(4));
+            info.setClickable(true);
+            info.setFocusable(true);
+            info.setOnClickListener(view ->
+                    changeChecklist(taskId, step.id, ChecklistStep::toggle, null));
+            TextView stepTitle = label(step.title, 14,
+                    step.checked ? theme.muted : theme.text, !step.checked);
+            if (step.checked) {
+                stepTitle.setPaintFlags(stepTitle.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
+            }
+            info.addView(stepTitle);
+
+            if (task.group && !step.assignee.isEmpty()) {
+                LinearLayout pjRow = row();
+                pjRow.setGravity(Gravity.CENTER_VERTICAL);
+                pjRow.setPadding(dp(4), dp(3), dp(8), dp(3));
+                pjRow.setBackground(UiTheme.rounded(this, theme.chipBg, 99, 0, 0));
+                String initial = step.assignee.trim().isEmpty() ? "?"
+                        : step.assignee.trim().substring(0, 1).toUpperCase(Locale.ROOT);
+                TextView avatar = label(initial, 10, theme.primary, true);
+                avatar.setGravity(Gravity.CENTER);
+                avatar.setBackground(UiTheme.rounded(this, theme.primarySoft, 99, 0, 0));
+                pjRow.addView(avatar, new LinearLayout.LayoutParams(dp(18), dp(18)));
+                TextView pjName = label(step.assignee, 12, theme.muted, false);
+                LinearLayout.LayoutParams pnParams = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                pnParams.setMarginStart(dp(5));
+                pjRow.addView(pjName, pnParams);
+                LinearLayout.LayoutParams pjParams = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                pjParams.topMargin = dp(4);
+                info.addView(pjRow, pjParams);
+            }
+            item.addView(info, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            item.addView(iconSquareButton(R.drawable.ic_edit, 0x00000000, theme.muted, 0,
+                    "Ubah langkah " + step.title, () -> openChecklistEditor(task, step)));
+            addWithTopMargin(content, item, 8);
+        }
+
+        TextView add = actionButton("Tambah langkah", true, () -> openChecklistEditor(task, null));
+        add.setEnabled(task.checklist.size() < ChecklistStep.MAX_STEPS);
+        addWithTopMargin(content, add, 14);
+
+        TextView back = label("Kembali ke detail tugas", 13, theme.muted, true);
+        back.setGravity(Gravity.CENTER);
+        back.setMinimumHeight(dp(44));
+        back.setBackground(UiTheme.ripple(this, 0x00000000, 10, 0, theme.ripple));
+        back.setClickable(true);
+        back.setFocusable(true);
+        back.setOnClickListener(view -> openTaskDetailSheet(task));
+        addWithTopMargin(content, back, 6);
+        showSheet(BottomSheets.create(this, theme, content));
+    }
+
+    private void openChecklistEditor(Task task, ChecklistStep step) {
+        LinearLayout content = column();
+        content.addView(label(step == null ? "Tambah Langkah" : "Ubah Langkah", 18, theme.text, true));
+        EditText name = BottomSheets.styledField(this, theme, content, "Langkah *",
+                step == null ? "" : step.title, 200, false);
+        EditText person = task.group ? BottomSheets.styledField(this, theme, content,
+                "Penanggung jawab (opsional)", step == null ? "" : step.assignee, 100, false) : null;
+        addWithTopMargin(content, actionButton("Simpan langkah", true, () -> {
+            String title = name.getText().toString().trim();
+            if (title.isEmpty()) {
+                name.setError("Masukkan nama langkah.");
+                return;
+            }
+            String assignee = person == null ? "" : person.getText().toString().trim();
+            if (step == null) {
+                changeChecklist(task.id, null, null,
+                        new ChecklistStep(UUID.randomUUID().toString(), title, assignee, false));
+            } else {
+                changeChecklist(task.id, step.id, latest -> new ChecklistStep(latest.id, title,
+                        person == null ? latest.assignee : assignee, latest.checked), null);
+            }
+        }), 12);
+        if (step != null) {
+            addWithTopMargin(content, BottomSheets.actionRow(this, theme, R.drawable.ic_trash,
+                    "Hapus langkah", true, () -> changeChecklist(task.id, step.id, latest -> null, null)), 8);
+        }
+        addWithTopMargin(content, actionButton("Batal", false, () -> openChecklist(task.id)), 8);
+        showSheet(BottomSheets.create(this, theme, content));
+    }
+
+    private void changeChecklist(String taskId, String stepId, UnaryOperator<ChecklistStep> change,
+            ChecklistStep added) {
+        if (updateTask(taskId, task -> {
+            List<ChecklistStep> steps = new ArrayList<>(task.checklist);
+            if (added != null && steps.size() < ChecklistStep.MAX_STEPS) steps.add(added);
+            for (int i = 0; stepId != null && i < steps.size(); i++) {
+                if (!stepId.equals(steps.get(i).id)) continue;
+                ChecklistStep updated = change.apply(steps.get(i));
+                if (updated == null) steps.remove(i);
+                else steps.set(i, updated);
+                break;
+            }
+            return task.withChecklist(steps);
+        })) openChecklist(taskId);
     }
 
     private void shareTask(Task task) {
@@ -1988,6 +3096,13 @@ public final class MainActivity extends Activity {
         if (!course.isEmpty()) body.append("Mata kuliah: ").append(course).append('\n');
         body.append("Tenggat: ").append(Reminders.formatDeadline(task.deadline));
         if (!task.notes.isEmpty()) body.append('\n').append("Catatan: ").append(task.notes);
+        if (!task.checklist.isEmpty()) {
+            body.append("\nChecklist (").append(task.checklistProgress()).append(")");
+            for (ChecklistStep step : task.checklist) {
+                body.append('\n').append(step.checked ? "[x] " : "[ ] ").append(step.title);
+                if (task.group && !step.assignee.isEmpty()) body.append(" · ").append(step.assignee);
+            }
+        }
 
         Intent send = new Intent(Intent.ACTION_SEND)
                 .setType("text/plain")
@@ -2276,7 +3391,7 @@ public final class MainActivity extends Activity {
                         replacement.notes, replacement.deadline, current.done,
                         sameDeadline ? current.notifiedDeadline : -1,
                         sameDeadline ? current.notifiedLead : Long.MAX_VALUE,
-                        current.muted, replacement.group));
+                        current.muted, replacement.group, current.checklist));
             } else if (!delete) {
                 changed.add(replacement);
             }

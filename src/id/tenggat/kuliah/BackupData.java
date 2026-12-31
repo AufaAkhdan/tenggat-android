@@ -40,6 +40,10 @@ final class BackupData {
     private final boolean dailyEnabled;
     private final int dailyMinutes;
 
+    int manualCourseCount() {
+        return manualNames.size();
+    }
+
     private BackupData(List<Task> tasks, Set<String> dismissed, Map<String, String> manualNames,
             Map<String, String> settings, boolean dailyEnabled, int dailyMinutes) {
         this.tasks = tasks;

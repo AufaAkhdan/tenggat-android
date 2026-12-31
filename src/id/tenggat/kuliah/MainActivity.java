@@ -1716,11 +1716,7 @@ public final class MainActivity extends Activity {
         }), 12);
         addWithTopMargin(contentContainer, schedCard, 12);
         renderDailySummarySettings();
-        LinearLayout backup = card(theme.surface, theme.border);
-        backup.addView(label("Cadangan Data", 16, theme.text, true));
-        addWithTopMargin(backup, actionButton("Ekspor data", false, () -> openBackupPicker(true)), 8);
-        addWithTopMargin(backup, actionButton("Impor data", false, () -> openBackupPicker(false)), 8);
-        addWithTopMargin(contentContainer, backup, 12);
+        renderBackupSettings();
         addWithTopMargin(contentContainer, actionButton("Cek update", false, () -> checkForUpdate(true)), 12);
     }
 
@@ -1865,23 +1861,155 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void renderBackupSettings() {
+        LinearLayout backup = card(theme.surface, theme.border);
+        LinearLayout header = row();
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout headerText = column();
+        headerText.addView(label("Cadangan Data", 15, theme.text, true));
+        addWithTopMargin(headerText,
+                label("Pindahkan atau pulihkan data lokal DueKu", 12, theme.muted, false), 2);
+        header.addView(headerText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView formatPill = label("JSON · maks. 8 MB", 11, theme.muted, true);
+        formatPill.setPadding(dp(8), dp(3), dp(8), dp(3));
+        formatPill.setBackground(UiTheme.rounded(this, theme.surfaceAlt, 99, theme.border, 1));
+        LinearLayout.LayoutParams pillParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pillParams.setMarginStart(dp(8));
+        header.addView(formatPill, pillParams);
+        backup.addView(header);
+
+        LinearLayout tiles = row();
+        LinearLayout exportTile = backupActionTile(
+                R.drawable.ic_download, theme.surface, theme.text,
+                theme.surfaceAlt, theme.border,
+                "Ekspor JSON", theme.text, "Simpan salinan",
+                () -> openBackupPicker(true));
+        LinearLayout importTile = backupActionTile(
+                R.drawable.ic_upload, theme.primary, theme.onPrimary,
+                theme.primarySoft, theme.primary,
+                "Impor JSON", theme.primary, "Gabung / ganti",
+                () -> openBackupPicker(false));
+        addWeighted(tiles, exportTile, 0);
+        addWeighted(tiles, importTile, 8);
+        addWithTopMargin(backup, tiles, 12);
+        addWithTopMargin(contentContainer, backup, 12);
+    }
+
+    private LinearLayout backupActionTile(int iconResId, int iconBg, int iconTint,
+            int tileBg, int tileStroke, String title, int titleColor, String subtitle,
+            Runnable onClick) {
+        LinearLayout tile = column();
+        tile.setMinimumHeight(dp(92));
+        tile.setPadding(dp(12), dp(12), dp(12), dp(12));
+        tile.setBackground(UiTheme.ripple(this, tileBg, 12, tileStroke, theme.ripple));
+        tile.setClickable(true);
+        tile.setFocusable(true);
+        tile.setOnClickListener(view -> onClick.run());
+
+        FrameLayout iconBox = new FrameLayout(this);
+        iconBox.setBackground(UiTheme.rounded(this, iconBg, 10, 0, 0));
+        iconBox.addView(UiTheme.iconView(this, iconResId, iconTint, 18),
+                new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
+        tile.addView(iconBox, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        addWithTopMargin(tile, label(title, 13, titleColor, true), 8);
+        addWithTopMargin(tile, label(subtitle, 12, theme.muted, false), 2);
+        return tile;
+    }
+
     private void showImportOptions(BackupData backup, boolean confirmReplace) {
         LinearLayout content = column();
-        content.addView(label(confirmReplace ? "Ganti Data DueKu?" : "Impor Data",
-                18, theme.text, true));
-        addWithTopMargin(content, label(confirmReplace
-                ? "Data cadangan akan menggantikan tugas dan pengaturan yang tercakup."
-                : backup.tasks.size() + " tugas ditemukan. Gabung mempertahankan tugas di HP dengan ID yang sama.",
-                14, theme.muted, false), 8);
         Dialog dialog = BottomSheets.create(this, theme, content);
         if (confirmReplace) {
-            addWithTopMargin(content, actionButton("Ya, ganti data", true,
-                    () -> restoreBackup(backup, true)), 12);
+            content.addView(label("Ganti Data DueKu?", 18, theme.text, true));
+            LinearLayout warning = row();
+            warning.setGravity(Gravity.TOP);
+            warning.setPadding(dp(12), dp(12), dp(12), dp(12));
+            warning.setBackground(UiTheme.rounded(this, theme.overdueBg, 12, theme.overdueBorder, 1));
+            ImageView warnIcon = UiTheme.iconView(this, R.drawable.ic_alert, theme.overdue, 18);
+            LinearLayout.LayoutParams wiParams = new LinearLayout.LayoutParams(dp(18), dp(18));
+            wiParams.topMargin = dp(1);
+            warning.addView(warnIcon, wiParams);
+            TextView warnText = label(
+                    "Seluruh tugas dan pengaturan yang tercakup akan digantikan dengan file cadangan. Tindakan ini tidak bisa dibatalkan.",
+                    13, theme.overdue, false);
+            LinearLayout.LayoutParams wtParams = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            wtParams.setMarginStart(dp(10));
+            warning.addView(warnText, wtParams);
+            addWithTopMargin(content, warning, 10);
+
+            TextView replaceBtn = label("Ya, ganti data", 14, 0xFFFFFFFF, true);
+            replaceBtn.setGravity(Gravity.CENTER);
+            replaceBtn.setMinimumHeight(dp(48));
+            replaceBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
+            replaceBtn.setBackground(UiTheme.ripple(this, theme.overdue, 12, 0, theme.ripple));
+            replaceBtn.setClickable(true);
+            replaceBtn.setFocusable(true);
+            replaceBtn.setOnClickListener(view -> restoreBackup(backup, true));
+            addWithTopMargin(content, replaceBtn, 12);
+            addWithTopMargin(content, actionButton("Batal", false,
+                    () -> showImportOptions(backup, false)), 8);
         } else {
-            addWithTopMargin(content, actionButton("Gabung", true, () -> restoreBackup(backup, false)), 12);
-            addWithTopMargin(content, actionButton("Ganti", false, () -> showImportOptions(backup, true)), 8);
+            content.addView(label("Impor Data", 18, theme.text, true));
+            addWithTopMargin(content,
+                    label("Pilih cara memulihkan isi file cadangan:", 13, theme.muted, false), 4);
+
+            LinearLayout summary = row();
+            summary.setGravity(Gravity.CENTER_VERTICAL);
+            summary.setPadding(dp(12), dp(9), dp(12), dp(9));
+            summary.setBackground(UiTheme.rounded(this, theme.surfaceAlt, 12, theme.border, 1));
+            summary.addView(label(backup.tasks.size() + " tugas · "
+                    + backup.manualCourseCount() + " matkul manual · Pengaturan",
+                    12, theme.muted, false),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            summary.addView(label("v1", 12, theme.text, true));
+            addWithTopMargin(content, summary, 10);
+
+            LinearLayout mergeCard = column();
+            mergeCard.setPadding(dp(14), dp(14), dp(14), dp(14));
+            mergeCard.setBackground(UiTheme.ripple(this, theme.primarySoft, 14, theme.primary, theme.ripple));
+            mergeCard.setClickable(true);
+            mergeCard.setFocusable(true);
+            mergeCard.setOnClickListener(view -> restoreBackup(backup, false));
+            LinearLayout mergeTop = row();
+            mergeTop.setGravity(Gravity.CENTER_VERTICAL);
+            mergeTop.addView(label("Gabung", 14, theme.primary, true),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView recPill = label("Disarankan", 11, theme.safe, true);
+            recPill.setPadding(dp(8), dp(3), dp(8), dp(3));
+            recPill.setBackground(UiTheme.rounded(this, theme.safeBg, 99, 0, 0));
+            mergeTop.addView(recPill);
+            mergeCard.addView(mergeTop);
+            addWithTopMargin(mergeCard,
+                    label("Pertahankan tugas di HP jika ID sama, lalu tambahkan tugas baru dari file cadangan.",
+                            12, theme.muted, false), 4);
+            addWithTopMargin(content, mergeCard, 12);
+
+            LinearLayout replaceCard = column();
+            replaceCard.setPadding(dp(14), dp(14), dp(14), dp(14));
+            replaceCard.setBackground(UiTheme.ripple(this, theme.surface, 14, theme.overdueBorder, theme.ripple));
+            replaceCard.setClickable(true);
+            replaceCard.setFocusable(true);
+            replaceCard.setOnClickListener(view -> showImportOptions(backup, true));
+            LinearLayout replaceTop = row();
+            replaceTop.setGravity(Gravity.CENTER_VERTICAL);
+            replaceTop.addView(UiTheme.iconView(this, R.drawable.ic_alert, theme.overdue, 16));
+            TextView replaceTitle = label("Ganti semua", 14, theme.overdue, true);
+            LinearLayout.LayoutParams rtParams = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            rtParams.setMarginStart(dp(6));
+            replaceTop.addView(replaceTitle, rtParams);
+            replaceTop.addView(label("Konfirmasi 2 langkah", 11, theme.muted, true));
+            replaceCard.addView(replaceTop);
+            addWithTopMargin(replaceCard,
+                    label("Hapus data saat ini dan gantikan seluruhnya dengan isi cadangan.",
+                            12, theme.muted, false), 4);
+            addWithTopMargin(content, replaceCard, 8);
+
+            addWithTopMargin(content, actionButton("Batal", false, dialog::dismiss), 10);
         }
-        addWithTopMargin(content, actionButton("Batal", false, dialog::dismiss), 8);
         showSheet(dialog);
     }
 

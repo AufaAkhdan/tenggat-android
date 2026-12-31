@@ -42,6 +42,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONException;
+
 import java.io.IOException;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -67,6 +69,9 @@ import java.util.function.UnaryOperator;
 public final class MainActivity extends Activity {
     private static final int REQUEST_NOTIFICATIONS = 1;
     private static final int REQUEST_PROFILE_PHOTO = 2;
+    private static final int REQUEST_EXPORT = 3;
+    private static final int REQUEST_IMPORT = 4;
+    private static final ExecutorService BACKUP_IO = Executors.newSingleThreadExecutor();
 
     private static final int TAB_TASKS = 0;
     private static final int TAB_CALENDAR = 1;
@@ -263,6 +268,12 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == REQUEST_EXPORT || request == REQUEST_IMPORT) {
+            if (result == RESULT_OK && data != null && data.getData() != null) {
+                handleBackupFile(request, data.getData());
+            }
+            return;
+        }
         if (request != REQUEST_PROFILE_PHOTO || result != RESULT_OK) return;
         Uri photo = data == null ? null : data.getData();
         if (photo == null || !"content".equals(photo.getScheme())) {
@@ -1577,6 +1588,100 @@ public final class MainActivity extends Activity {
             }
         }), 12);
         addWithTopMargin(contentContainer, schedCard, 12);
+        LinearLayout backup = card(theme.surface, theme.border);
+        backup.addView(label("Cadangan Data", 16, theme.text, true));
+        addWithTopMargin(backup, actionButton("Ekspor data", false, () -> openBackupPicker(true)), 8);
+        addWithTopMargin(backup, actionButton("Impor data", false, () -> openBackupPicker(false)), 8);
+        addWithTopMargin(contentContainer, backup, 12);
+    }
+
+    private void openBackupPicker(boolean export) {
+        Intent intent = new Intent(export ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(export ? "application/json" : "*/*");
+        if (export) intent.putExtra(Intent.EXTRA_TITLE, "dueku-backup-" + LocalDate.now() + ".json");
+        try {
+            startActivityForResult(intent, export ? REQUEST_EXPORT : REQUEST_IMPORT);
+        } catch (ActivityNotFoundException error) {
+            showSnackbar("Pemilih file tidak tersedia.", null, null);
+        }
+    }
+
+    private void handleBackupFile(int request, Uri uri) {
+        if (request == REQUEST_EXPORT) {
+            final byte[] data;
+            try {
+                data = BackupData.snapshot(this);
+            } catch (IOException | JSONException | IllegalStateException error) {
+                showSnackbar("Data tidak dapat diekspor.", null, null);
+                return;
+            }
+            BACKUP_IO.execute(() -> {
+                try {
+                    BackupData.write(getApplicationContext(), uri, data);
+                    backupMessage("Cadangan berhasil diekspor.");
+                } catch (IOException | SecurityException error) {
+                    backupMessage("File cadangan tidak dapat ditulis.");
+                }
+            });
+        } else {
+            BACKUP_IO.execute(() -> {
+                try {
+                    BackupData backup = BackupData.read(getApplicationContext(), uri);
+                    handler.post(() -> {
+                        if (!isFinishing() && !isDestroyed()) showImportOptions(backup, false);
+                    });
+                } catch (BackupData.UnsupportedVersion error) {
+                    backupMessage("Versi file cadangan tidak didukung.");
+                } catch (IOException | JSONException | RuntimeException error) {
+                    backupMessage("File cadangan rusak atau tidak dapat dibaca.");
+                }
+            });
+        }
+    }
+
+    private void backupMessage(String message) {
+        handler.post(() -> {
+            if (!isFinishing() && !isDestroyed()) showSnackbar(message, null, null);
+        });
+    }
+
+    private void showImportOptions(BackupData backup, boolean confirmReplace) {
+        LinearLayout content = column();
+        content.addView(label(confirmReplace ? "Ganti Data DueKu?" : "Impor Data",
+                18, theme.text, true));
+        addWithTopMargin(content, label(confirmReplace
+                ? "Data cadangan akan menggantikan tugas dan pengaturan yang tercakup."
+                : backup.tasks.size() + " tugas ditemukan. Gabung mempertahankan tugas di HP dengan ID yang sama.",
+                14, theme.muted, false), 8);
+        Dialog dialog = BottomSheets.create(this, theme, content);
+        if (confirmReplace) {
+            addWithTopMargin(content, actionButton("Ya, ganti data", true,
+                    () -> restoreBackup(backup, true)), 12);
+        } else {
+            addWithTopMargin(content, actionButton("Gabung", true, () -> restoreBackup(backup, false)), 12);
+            addWithTopMargin(content, actionButton("Ganti", false, () -> showImportOptions(backup, true)), 8);
+        }
+        addWithTopMargin(content, actionButton("Batal", false, dialog::dismiss), 8);
+        showSheet(dialog);
+    }
+
+    private void restoreBackup(BackupData backup, boolean replace) {
+        dismissActiveSheet();
+        try {
+            List<Task> previous = store.read();
+            if (!backup.restore(this, replace)) {
+                showSnackbar("Data cadangan belum dapat disimpan.", null, null);
+                return;
+            }
+            dismissSnackbar();
+            if (replace) for (Task task : previous) Reminders.clearTaskNotification(this, task.id);
+            refreshReminders();
+            CourseNames.resolve(this, tasks);
+            applyThemeChange(UiTheme.resolve(this), "Data cadangan berhasil diimpor.");
+        } catch (IllegalStateException error) {
+            showSnackbar("Data cadangan belum dapat disimpan.", null, null);
+        }
     }
 
     private TextView themeOption(String title, String mode, String currentPref) {

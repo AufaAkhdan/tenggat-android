@@ -25,7 +25,13 @@ final class TaskStore {
 
     List<Task> read() {
         try {
-            JSONArray saved = new JSONArray(preferences.getString(TASKS_KEY, "[]"));
+            return decode(new JSONArray(preferences.getString(TASKS_KEY, "[]")));
+        } catch (JSONException error) {
+            throw new IllegalStateException("Data tugas tidak dapat dibaca", error);
+        }
+    }
+
+    static List<Task> decode(JSONArray saved) throws JSONException {
             List<Task> tasks = new ArrayList<>(saved.length());
             for (int index = 0; index < saved.length(); index++) {
                 JSONObject task = saved.getJSONObject(index);
@@ -40,9 +46,6 @@ final class TaskStore {
                         task.optBoolean("muted"), task.optBoolean("group")));
             }
             return tasks;
-        } catch (JSONException error) {
-            throw new IllegalStateException("Data tugas tidak dapat dibaca", error);
-        }
     }
 
     boolean save(List<Task> tasks) {
@@ -60,8 +63,15 @@ final class TaskStore {
     }
 
     boolean save(List<Task> tasks, SharedPreferences.Editor changes) {
-        JSONArray saved = new JSONArray();
         try {
+            return changes.putString(TASKS_KEY, encode(tasks).toString()).commit();
+        } catch (JSONException error) {
+            throw new IllegalStateException("Data tugas tidak dapat disiapkan", error);
+        }
+    }
+
+    static JSONArray encode(List<Task> tasks) throws JSONException {
+        JSONArray saved = new JSONArray();
             for (Task task : tasks) {
                 JSONObject entry = new JSONObject();
                 entry.put("id", task.id);
@@ -76,10 +86,7 @@ final class TaskStore {
                 entry.put("group", task.group);
                 saved.put(entry);
             }
-        } catch (JSONException error) {
-            throw new IllegalStateException("Data tugas tidak dapat disiapkan", error);
-        }
-        return changes.putString(TASKS_KEY, saved.toString()).commit();
+        return saved;
     }
 
     Set<String> readDismissedUmbyIds() {

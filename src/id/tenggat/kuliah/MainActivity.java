@@ -73,6 +73,8 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_EXPORT = 3;
     private static final int REQUEST_IMPORT = 4;
     private static final ExecutorService BACKUP_IO = Executors.newSingleThreadExecutor();
+    private static final ExecutorService UPDATE_IO = Executors.newSingleThreadExecutor();
+    private static final String UPDATE_CHECK_DAY = "updateCheckDay";
 
     private static final int TAB_TASKS = 0;
     private static final int TAB_CALENDAR = 1;
@@ -186,6 +188,10 @@ public final class MainActivity extends Activity {
     private String pendingDeepLinkTaskId;
     private boolean pendingDeepLinkGroup;
     private boolean pendingWidgetAdd;
+    private boolean foreground;
+    private boolean checkingUpdate;
+    private boolean manualUpdateRequested;
+    private UpdateCheck pendingUpdate;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -217,6 +223,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        foreground = true;
         UiTheme resolved = UiTheme.resolve(this);
         if (resolved.isDark != theme.isDark) {
             theme = resolved;
@@ -235,9 +242,12 @@ public final class MainActivity extends Activity {
         handlePendingDeepLink();
         handler.removeCallbacks(clock);
         handler.post(clock);
+        checkForUpdate(false);
+        presentUpdate();
     }
 
     @Override protected void onPause() {
+        foreground = false;
         handler.removeCallbacks(clock);
         preferences().unregisterOnSharedPreferenceChangeListener(prefsListener);
         CourseNames.preferences(this).unregisterOnSharedPreferenceChangeListener(courseNamesListener);
@@ -1526,9 +1536,9 @@ public final class MainActivity extends Activity {
         }
         dayTasks.sort(Comparator.comparingLong(task -> task.deadline));
         if (dayTasks.isEmpty()) addWithTopMargin(content, label("Tidak ada tugas.", 14, theme.muted, false), 8);
+        DateTimeFormatter timeFormat = DateTimeFormatter.ofPattern("HH.mm", Reminders.INDONESIAN);
         for (Task task : dayTasks) {
-            String time = String.format(Locale.ROOT, "%tH.%tM",
-                    Instant.ofEpochMilli(task.deadline).atZone(zone), Instant.ofEpochMilli(task.deadline).atZone(zone));
+            String time = timeFormat.format(Instant.ofEpochMilli(task.deadline).atZone(zone));
             addWithTopMargin(content, BottomSheets.actionRow(this, theme,
                     task.done ? R.drawable.ic_check : R.drawable.ic_clock, time + " · " + task.title,
                     false, () -> openTaskDetailSheet(task)), 8);
@@ -1711,6 +1721,72 @@ public final class MainActivity extends Activity {
         addWithTopMargin(backup, actionButton("Ekspor data", false, () -> openBackupPicker(true)), 8);
         addWithTopMargin(backup, actionButton("Impor data", false, () -> openBackupPicker(false)), 8);
         addWithTopMargin(contentContainer, backup, 12);
+        addWithTopMargin(contentContainer, actionButton("Cek update", false, () -> checkForUpdate(true)), 12);
+    }
+
+    private void checkForUpdate(boolean manual) {
+        long day = LocalDate.now().toEpochDay();
+        if (!manual && preferences().getLong(UPDATE_CHECK_DAY, Long.MIN_VALUE) == day) return;
+        if (manual) {
+            manualUpdateRequested = true;
+            showSnackbar("Memeriksa update…", null, null);
+        }
+        if (checkingUpdate) return;
+        checkingUpdate = true;
+        preferences().edit().putLong(UPDATE_CHECK_DAY, day).apply();
+        UPDATE_IO.execute(() -> {
+            UpdateCheck release = null;
+            String message;
+            try {
+                String current = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+                UpdateCheck latest = UpdateCheck.fetch();
+                if (latest == null) {
+                    message = "Belum ada rilis stabil di GitHub.";
+                } else if (UpdateCheck.compareVersions(latest.version, current) > 0) {
+                    release = latest;
+                    message = null;
+                } else {
+                    message = "DueKu sudah menggunakan versi terbaru.";
+                }
+            } catch (IOException | JSONException | PackageManager.NameNotFoundException error) {
+                message = "Update belum dapat diperiksa. Cek koneksi internet.";
+            }
+            UpdateCheck result = release;
+            String feedback = message;
+            handler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                checkingUpdate = false;
+                boolean report = manualUpdateRequested;
+                manualUpdateRequested = false;
+                if (result != null) {
+                    pendingUpdate = result;
+                    presentUpdate();
+                } else if (report && feedback != null) showSnackbar(feedback, null, null);
+            });
+        });
+    }
+
+    private void presentUpdate() {
+        if (!foreground || activeSheet != null || pendingUpdate == null) return;
+        UpdateCheck update = pendingUpdate;
+        pendingUpdate = null;
+        LinearLayout content = column();
+        content.addView(label("DueKu " + update.version + " tersedia", 18, theme.text, true));
+        String notes = update.notes.trim();
+        if (notes.length() > 10_000) notes = notes.substring(0, 10_000) + "…";
+        addWithTopMargin(content, label(notes.isEmpty() ? "Catatan rilis tersedia di GitHub."
+                : notes, 14, theme.muted, false), 8);
+        Dialog dialog = BottomSheets.create(this, theme, content);
+        addWithTopMargin(content, actionButton("Unduh", true, () -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(update.url)));
+                dialog.dismiss();
+            } catch (ActivityNotFoundException error) {
+                showSnackbar("Browser tidak tersedia.", null, null);
+            }
+        }), 12);
+        addWithTopMargin(content, actionButton("Nanti", false, dialog::dismiss), 8);
+        showSheet(dialog);
     }
 
     private void openBackupPicker(boolean export) {
@@ -1996,6 +2072,7 @@ public final class MainActivity extends Activity {
             profileSheetInitials = null;
             profileSheetChoose = null;
             profileSheetRemove = null;
+            handler.post(this::presentUpdate);
         });
         dialog.show();
     }

@@ -37,13 +37,17 @@ final class BackupData {
     private final Set<String> dismissed;
     private final Map<String, String> manualNames;
     private final Map<String, String> settings;
+    private final boolean dailyEnabled;
+    private final int dailyMinutes;
 
     private BackupData(List<Task> tasks, Set<String> dismissed, Map<String, String> manualNames,
-            Map<String, String> settings) {
+            Map<String, String> settings, boolean dailyEnabled, int dailyMinutes) {
         this.tasks = tasks;
         this.dismissed = dismissed;
         this.manualNames = manualNames;
         this.settings = settings;
+        this.dailyEnabled = dailyEnabled;
+        this.dailyMinutes = dailyMinutes;
     }
 
     static byte[] snapshot(Context context) throws JSONException, IOException {
@@ -53,6 +57,8 @@ final class BackupData {
         for (String key : PROFILE) settings.put(key, preferences.getString(key, ""));
         settings.put(UiTheme.PREF_KEY, UiTheme.getPreference(context));
         settings.put(Reminders.PREF_SCHEDULE, Reminders.getSchedule(context));
+        settings.put(DailySummary.ENABLED, DailySummary.enabled(context));
+        settings.put(DailySummary.MINUTES, DailySummary.minutes(context));
 
         JSONArray tasks = TaskStore.encode(store.read());
         for (int i = 0; i < tasks.length(); i++) {
@@ -138,7 +144,13 @@ final class BackupData {
         for (String key : PROFILE) settings.put(key, string(options.get(key), 200));
         settings.put(UiTheme.PREF_KEY, choice(options.get(UiTheme.PREF_KEY), THEMES));
         settings.put(Reminders.PREF_SCHEDULE, choice(options.get(Reminders.PREF_SCHEDULE), SCHEDULES));
-        return new BackupData(TaskStore.decode(data), dismissed, manualNames, settings);
+        Object enabled = options.has(DailySummary.ENABLED) ? options.get(DailySummary.ENABLED) : false;
+        if (!(enabled instanceof Boolean)) throw invalid();
+        long minutes = options.has(DailySummary.MINUTES)
+                ? integer(options.get(DailySummary.MINUTES)) : DailySummary.DEFAULT_MINUTES;
+        if (minutes < 0 || minutes >= 1440) throw invalid();
+        return new BackupData(TaskStore.decode(data), dismissed, manualNames, settings,
+                (Boolean) enabled, (int) minutes);
     }
 
     boolean restore(Context context, boolean replace) {
@@ -155,6 +167,7 @@ final class BackupData {
             if (!removed.contains(task.id)) merged.putIfAbsent(task.id, task);
         }
         changes.putStringSet(TaskStore.DISMISSED_UMBY_KEY, removed);
+        changes.putBoolean(DailySummary.ENABLED, dailyEnabled).putInt(DailySummary.MINUTES, dailyMinutes);
         for (Map.Entry<String, String> setting : settings.entrySet()) {
             changes.putString(setting.getKey(), setting.getValue());
         }

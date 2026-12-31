@@ -224,6 +224,7 @@ public final class MainActivity extends Activity {
         preferences().registerOnSharedPreferenceChangeListener(prefsListener);
         CourseNames.preferences(this).registerOnSharedPreferenceChangeListener(courseNamesListener);
         CalendarSync.ensureJob(this);
+        DailySummary.ensure(this);
         refreshReminders();
         CourseNames.resolve(this, this.tasks);
         loadPhotoAsync();
@@ -1602,6 +1603,7 @@ public final class MainActivity extends Activity {
             }
         }), 12);
         addWithTopMargin(contentContainer, schedCard, 12);
+        renderDailySummarySettings();
         LinearLayout backup = card(theme.surface, theme.border);
         backup.addView(label("Cadangan Data", 16, theme.text, true));
         addWithTopMargin(backup, actionButton("Ekspor data", false, () -> openBackupPicker(true)), 8);
@@ -1619,6 +1621,31 @@ public final class MainActivity extends Activity {
         } catch (ActivityNotFoundException error) {
             showSnackbar("Pemilih file tidak tersedia.", null, null);
         }
+    }
+
+    private void renderDailySummarySettings() {
+        LinearLayout summary = card(theme.surface, theme.border);
+        summary.addView(label("Ringkasan Harian", 16, theme.text, true));
+        boolean enabled = DailySummary.enabled(this);
+        int minutes = DailySummary.minutes(this);
+        LinearLayout actions = row();
+        addWeighted(actions, actionButton(enabled ? "Nonaktifkan" : "Aktifkan", enabled, () -> {
+            preferences().edit().putBoolean(DailySummary.ENABLED, !enabled).apply();
+            DailySummary.schedule(this);
+            renderCurrentTab();
+        }), 0);
+        String time = String.format(Locale.ROOT, "%02d.%02d", minutes / 60, minutes % 60);
+        TextView chooseTime = actionButton(time, false, () -> new TimePickerDialog(this, theme.dialogTheme,
+                (view, hour, minute) -> {
+                    preferences().edit().putInt(DailySummary.MINUTES, hour * 60 + minute).apply();
+                    DailySummary.schedule(this);
+                    renderCurrentTab();
+                }, minutes / 60, minutes % 60, true).show());
+        chooseTime.setContentDescription("Ubah jam ringkasan harian, " + time);
+        addWeighted(actions, chooseTime, 8);
+        addWithTopMargin(summary, label(enabled ? "Aktif" : "Nonaktif", 13, theme.muted, false), 6);
+        addWithTopMargin(summary, actions, 8);
+        addWithTopMargin(contentContainer, summary, 12);
     }
 
     private void handleBackupFile(int request, Uri uri) {
@@ -1692,6 +1719,7 @@ public final class MainActivity extends Activity {
             if (replace) for (Task task : previous) Reminders.clearTaskNotification(this, task.id);
             refreshReminders();
             CourseNames.resolve(this, tasks);
+            DailySummary.schedule(this);
             applyThemeChange(UiTheme.resolve(this), "Data cadangan berhasil diimpor.");
         } catch (IllegalStateException error) {
             showSnackbar("Data cadangan belum dapat disimpan.", null, null);

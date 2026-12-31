@@ -2,7 +2,7 @@
 
 **DueKu** is a native Android app for tracking and getting reminded about university assignment deadlines, with automatic **UMBY Moodle e-learning** calendar sync (Universitas Mercu Buana Yogyakarta).
 
-- **Current version:** `1.4` (build `5`, prerelease `v1.4-beta`)
+- **Current version:** `1.5` (build `6`, release `v1.5`)
 - **Package ID:** `id.tenggat.kuliah`
 - **Minimum Android:** Android 8.0 (API 26)
 - **Target Android:** Android 15 (API 35)
@@ -17,6 +17,12 @@
 - **Automatic Course Name Lookup:** Resolves numeric Moodle course codes into readable course titles from UMBY's public catalog, with manual override and **Use Automatic** (`Pakai Otomatis`) reset options.
 - **Multi-Reminder & Notification Controls:** Choose reminder schedules before each deadline (`30m`, `1h`, `3h + 30m`, `1d + 30m`), customize the Android notification channel sound, monitor **Reminder Health** (Notifications, Exact Alarms, Battery Optimization), deep-link directly from a notification to the matching task, and automatically reschedule alarms and sync jobs after reboot, app updates, or clock/timezone changes.
 - **Clean Academic Dual Theme:** Supports **Light** (`Mode Biasa`), **Dark** (`Mode Gelap`), and **Follow System** (`Ikuti Sistem`), with a quick sun/moon toggle in the header and a 3-way selector in the **Reminders** tab.
+- **JSON Backup & Restore (`Cadangan Data`):** Export and import tasks, checklists, manual course names, and settings via Android's Storage Access Framework (`dueku-backup-YYYY-MM-DD.json`) with strict validation, **Merge** (`Gabung`), and 2-step **Replace** (`Ganti semua`) confirmation.
+- **Home Screen Deadline Widget:** Displays the 3 nearest active deadlines with rounded Light/Dark styling, hero header band, active count badge, left urgency stripes, right-aligned countdown pills, and a `+` quick-add shortcut.
+- **Daily Summary (`Ringkasan Harian`):** Scheduled morning summary notification on its own channel with a pill toggle switch, quick time preset tray (`06.30`, `07.00`, `08.00`, `20.00`), and custom time picker.
+- **Task Checklists & Group Assignees:** Add up to 100 sub-steps per task with a hero progress banner, card badges, optional group assignees (PJ) with initial avatars, and preservation across UMBY calendar sync.
+- **Monthly Calendar & Date Picker (`Kalender Bulanan`):** Interactive month grid inside the **Calendar** tab with urgency dots, daily summary strip, and a Day Bottom Sheet for viewing or creating tasks on a selected date.
+- **GitHub Release Update Check (`Cek Update`):** Daily automatic and manual update checks against GitHub Releases with an inline available-update banner and in-app changelog sheet.
 - **Local Student Profile:** Store your name, optional student ID (NIM), optional study program, and cropped local profile photo on-device with async loading and in-memory caching.
 
 ---
@@ -25,7 +31,7 @@
 
 Download the latest APK from [GitHub Releases](https://github.com/AufaAkhdan/tenggat-android/releases).
 
-To upgrade from an earlier version (Tenggat 1.1–1.2 or DueKu 1.3), install the new APK directly over the existing app so your tasks, profile, and connected calendar URL are preserved.
+To upgrade from an earlier version (Tenggat 1.1–1.2 or DueKu 1.3–1.4), install the new APK directly over the existing app so your tasks, profile, and connected calendar URL are preserved.
 
 ### Connecting the UMBY e-learning Calendar
 
@@ -43,27 +49,35 @@ DueKu is built with **Java 8** and the **plain Android SDK** (no Gradle, Android
 
 ```text
 tenggat-android/
-├── AndroidManifest.xml          # Permissions, version (1.4 / build 5), components
+├── AndroidManifest.xml          # Permissions, version (1.5 / build 6), components
 ├── Build-Tenggat.ps1            # Build & sign script (aapt2, javac, d8, zipalign, apksigner)
 ├── res/
-│   ├── drawable/                # 19 vector XML icons & notification icon
+│   ├── drawable/                # Vector XML icons, notification icon, & widget drawables
 │   ├── drawable-nodpi/          # DueKu adaptive icon foreground asset
+│   ├── layout/                  # Home screen deadline_widget.xml layout
 │   ├── mipmap-anydpi-v26/       # Adaptive launcher icon definition
-│   └── values/                  # App name, brand colors, and base theme
+│   ├── values/                  # App name, brand colors, and base theme
+│   └── xml/                     # Home screen widget provider metadata
 └── src/id/tenggat/kuliah/
     ├── MainActivity.java        # 3-tab UI (Tasks, Calendar, Reminders), FAB, Snackbar, actions
     ├── BottomSheets.java        # Reusable Bottom Sheet, styled inputs, and action rows
     ├── UiTheme.java             # Clean Academic design tokens (Light/Dark/System) & drawables
-    ├── Task.java                # Task model & multi-reminder scheduling logic
+    ├── Task.java                # Task model, checklist field, & multi-reminder scheduling logic
+    ├── ChecklistStep.java       # Checklist step model & group assignee support
     ├── TaskStore.java           # Local JSON storage & dismissedUmbyIds persistence
+    ├── BackupData.java          # Strict JSON backup export/import & merge/replace restore
     ├── MoodleCalendar.java      # URL validation, iCalendar parser, & merge logic
     ├── CalendarSync.java        # Background sync & JobScheduler management
     ├── CalendarSyncJob.java     # Periodic sync JobService
+    ├── DeadlineWidget.java      # Home screen widget renderer & refresh helper
+    ├── DeadlineWidgetJob.java   # Periodic widget refresh JobService
     ├── CourseNames.java         # Course name resolution & manual override cache
     ├── UmbyCourseCatalog.java   # Numeric course code detection & catalog title extraction
     ├── UmbyHttp.java            # HTTPS helper without redirects & response size limits
+    ├── UpdateCheck.java         # GitHub Releases update checker & version comparator
+    ├── DailySummary.java        # Scheduled morning summary notification helper
     ├── Reminders.java           # AlarmManager, multi-reminder, channel, & deep linking
-    ├── ReminderReceiver.java    # Restores alarms & calendar job on boot/update/time change
+    ├── ReminderReceiver.java    # Restores alarms, daily summary, & calendar job on boot/time change
     └── ProfilePhoto.java        # Atomic read/write, crop/resize, & async avatar cache
 ```
 
@@ -92,5 +106,5 @@ The signed APK is output to `build/DueKu.apk` (`build/` is gitignored). If `buil
 ## Privacy & Security
 
 - All tasks, profile details, photos, and calendar links are stored **100% locally** on-device (`android:allowBackup="false"`).
-- Network traffic is restricted to HTTPS (`android:usesCleartextTraffic="false"`), does not follow automatic redirects, and is locked strictly to `elearning.mercubuana-yogya.ac.id`.
+- Network traffic is restricted to HTTPS (`android:usesCleartextTraffic="false"`), does not follow automatic redirects, and is locked strictly to `elearning.mercubuana-yogya.ac.id` (calendar/catalog sync) and `api.github.com` (release update checks).
 - The `build/` folder (local APKs and signing keystore) is ignored by Git and never committed.

@@ -21,8 +21,10 @@ public final class DeadlineWidget extends AppWidgetProvider {
     static final String ADD_TASK = "id.tenggat.kuliah.WIDGET_ADD_TASK";
     private static final int JOB_ID = 43;
     private static final int[] ROWS = {R.id.widget_row1, R.id.widget_row2, R.id.widget_row3};
+    private static final int[] STRIPES = {R.id.widget_stripe1, R.id.widget_stripe2, R.id.widget_stripe3};
     private static final int[] TITLES = {R.id.widget_title1, R.id.widget_title2, R.id.widget_title3};
     private static final int[] META = {R.id.widget_meta1, R.id.widget_meta2, R.id.widget_meta3};
+    private static final int[] PILLS = {R.id.widget_pill1, R.id.widget_pill2, R.id.widget_pill3};
 
     @Override public void onUpdate(Context context, AppWidgetManager manager, int[] ids) {
         refresh(context);
@@ -57,11 +59,28 @@ public final class DeadlineWidget extends AppWidgetProvider {
         long now = System.currentTimeMillis();
         UiTheme theme = UiTheme.resolve(context);
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.deadline_widget);
-        views.setInt(R.id.widget_root, "setBackgroundColor", theme.surface);
-        views.setTextColor(R.id.widget_header, theme.text);
-        views.setTextColor(R.id.widget_empty, theme.muted);
-        views.setTextColor(R.id.widget_add, theme.primary);
-        views.setViewVisibility(R.id.widget_empty, upcoming.isEmpty() ? View.VISIBLE : View.GONE);
+        boolean dark = theme.isDark;
+        views.setInt(R.id.widget_root, "setBackgroundResource",
+                dark ? R.drawable.widget_bg_dark : R.drawable.widget_bg_light);
+        views.setInt(R.id.widget_header_band, "setBackgroundResource",
+                dark ? R.drawable.widget_header_dark : R.drawable.widget_header_light);
+        views.setInt(R.id.widget_header_divider, "setBackgroundColor", theme.heroBorder);
+        views.setTextColor(R.id.widget_header, theme.heroText);
+        views.setTextViewText(R.id.widget_count_badge, upcoming.size() + " aktif");
+        views.setInt(R.id.widget_count_badge, "setBackgroundResource",
+                upcoming.isEmpty()
+                        ? (dark ? R.drawable.widget_pill_safe_dark : R.drawable.widget_pill_safe_light)
+                        : (dark ? R.drawable.widget_pill_urgent_dark : R.drawable.widget_pill_urgent_light));
+        views.setTextColor(R.id.widget_count_badge, upcoming.isEmpty() ? theme.safe : theme.heroBadgeText);
+        views.setInt(R.id.widget_add, "setBackgroundResource",
+                dark ? R.drawable.widget_add_dark : R.drawable.widget_add_light);
+        views.setTextColor(R.id.widget_add, theme.onPrimary);
+        views.setInt(R.id.widget_empty_box, "setBackgroundResource",
+                dark ? R.drawable.widget_row_dark : R.drawable.widget_row_light);
+        views.setInt(R.id.widget_empty_icon, "setColorFilter", theme.safe);
+        views.setTextColor(R.id.widget_empty, theme.text);
+        views.setTextColor(R.id.widget_empty_sub, theme.muted);
+        views.setViewVisibility(R.id.widget_empty_box, upcoming.isEmpty() ? View.VISIBLE : View.GONE);
         views.setOnClickPendingIntent(R.id.widget_add, open(context, null));
         for (int i = 0; i < ROWS.length; i++) {
             views.setViewVisibility(ROWS[i], i < upcoming.size() ? View.VISIBLE : View.GONE);
@@ -70,11 +89,24 @@ public final class DeadlineWidget extends AppWidgetProvider {
             String course = CourseNames.get(context, task);
             if (course.isEmpty()) course = "Mata kuliah belum tersedia";
             long remaining = task.deadline - now;
+            boolean overdue = remaining <= 0;
+            boolean urgent = !overdue && remaining < Task.URGENT_WINDOW;
+            int stripeColor = overdue ? theme.overdue : urgent ? theme.urgent : theme.safe;
+            int pillBg = overdue
+                    ? (dark ? R.drawable.widget_pill_overdue_dark : R.drawable.widget_pill_overdue_light)
+                    : urgent
+                    ? (dark ? R.drawable.widget_pill_urgent_dark : R.drawable.widget_pill_urgent_light)
+                    : (dark ? R.drawable.widget_pill_safe_dark : R.drawable.widget_pill_safe_light);
+            views.setInt(ROWS[i], "setBackgroundResource",
+                    dark ? R.drawable.widget_row_dark : R.drawable.widget_row_light);
+            views.setInt(STRIPES[i], "setBackgroundColor", stripeColor);
             views.setTextViewText(TITLES[i], clamp(task.title, 200));
             views.setTextColor(TITLES[i], theme.text);
-            views.setTextViewText(META[i], clamp(course, 200) + " · " + remainingText(remaining));
-            views.setTextColor(META[i], remaining <= 0 ? theme.overdue
-                    : remaining < Task.URGENT_WINDOW ? theme.urgent : theme.muted);
+            views.setTextViewText(META[i], clamp(course, 200));
+            views.setTextColor(META[i], theme.muted);
+            views.setTextViewText(PILLS[i], shortRemainingText(remaining));
+            views.setTextColor(PILLS[i], stripeColor);
+            views.setInt(PILLS[i], "setBackgroundResource", pillBg);
             views.setOnClickPendingIntent(ROWS[i], open(context, task));
         }
         try {
@@ -95,6 +127,14 @@ public final class DeadlineWidget extends AppWidgetProvider {
         if (remaining >= Task.URGENT_WINDOW) return (remaining / Task.URGENT_WINDOW) + " hari lagi";
         if (remaining >= 3_600_000L) return (remaining / 3_600_000L) + " jam lagi";
         return minutes + " menit lagi";
+    }
+
+    static String shortRemainingText(long remaining) {
+        if (remaining <= 0) return "Lewat";
+        long minutes = 1 + (remaining - 1) / 60_000;
+        if (remaining >= Task.URGENT_WINDOW) return (remaining / Task.URGENT_WINDOW) + " hari";
+        if (remaining >= 3_600_000L) return (remaining / 3_600_000L) + " jam";
+        return minutes + " mnt";
     }
 
     private static PendingIntent open(Context context, Task task) {

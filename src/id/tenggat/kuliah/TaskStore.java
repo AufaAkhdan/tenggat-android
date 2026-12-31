@@ -18,8 +18,10 @@ final class TaskStore {
     static final String DISMISSED_UMBY_KEY = "dismissedUmbyIds";
     private static final String TASKS_KEY = "tasks";
     private final SharedPreferences preferences;
+    private final Context context;
 
     TaskStore(Context context) {
+        this.context = context.getApplicationContext();
         preferences = context.getSharedPreferences("tenggat", Context.MODE_PRIVATE);
     }
 
@@ -64,7 +66,9 @@ final class TaskStore {
 
     boolean save(List<Task> tasks, SharedPreferences.Editor changes) {
         try {
-            return changes.putString(TASKS_KEY, encode(tasks).toString()).commit();
+            boolean saved = changes.putString(TASKS_KEY, encode(tasks).toString()).commit();
+            if (saved) DeadlineWidget.refresh(context);
+            return saved;
         } catch (JSONException error) {
             throw new IllegalStateException("Data tugas tidak dapat disiapkan", error);
         }

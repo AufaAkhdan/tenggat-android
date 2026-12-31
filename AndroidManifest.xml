@@ -13,6 +13,12 @@
         android:theme="@style/AppTheme" android:allowBackup="false" android:usesCleartextTraffic="false">
         <service android:name=".CalendarSyncJob" android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name=".DeadlineWidgetJob" android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver android:name=".DeadlineWidget" android:exported="false" android:label="Tenggat DueKu">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/deadline_widget" />
+        </receiver>
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

@@ -183,6 +183,7 @@ public final class MainActivity extends Activity {
 
     private String pendingDeepLinkTaskId;
     private boolean pendingDeepLinkGroup;
+    private boolean pendingWidgetAdd;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -289,6 +290,10 @@ public final class MainActivity extends Activity {
 
     private void captureDeepLink(Intent intent) {
         if (intent == null) return;
+        if (DeadlineWidget.ADD_TASK.equals(intent.getAction())) {
+            pendingWidgetAdd = true;
+            intent.setAction(null);
+        }
         String taskId = intent.getStringExtra(Reminders.EXTRA_TASK_ID);
         if (taskId != null && !taskId.isEmpty()) {
             pendingDeepLinkTaskId = taskId;
@@ -299,6 +304,14 @@ public final class MainActivity extends Activity {
     }
 
     private void handlePendingDeepLink() {
+        if (pendingWidgetAdd) {
+            pendingWidgetAdd = false;
+            activeTab = TAB_TASKS;
+            showGroups = false;
+            renderCurrentTab();
+            if (storageReadable) openTaskEditorSheet(null);
+            return;
+        }
         if (pendingDeepLinkTaskId == null) return;
         String targetId = pendingDeepLinkTaskId;
         boolean targetGroup = pendingDeepLinkGroup;
@@ -349,6 +362,7 @@ public final class MainActivity extends Activity {
     }
 
     private void applyThemeChange(UiTheme next, String snackbarMessage) {
+        DeadlineWidget.refresh(this);
         theme = next;
         dismissActiveSheet();
         buildShell();

@@ -46,7 +46,9 @@ final class CourseNames {
         SharedPreferences.Editor edit = preferences(context).edit();
         if (name.isEmpty()) edit.remove(manualKey(task));
         else edit.putString(manualKey(task), name);
-        return edit.commit();
+        boolean saved = edit.commit();
+        if (saved) DeadlineWidget.refresh(context);
+        return saved;
     }
 
     // Only imported numeric codes are sent to UMBY's public course search.
@@ -67,6 +69,7 @@ final class CourseNames {
                         RETRY_AFTER.put(code, SystemClock.elapsedRealtime() + RETRY_DELAY);
                     } else {
                         names.edit().putString(catalogKey(code), name).apply();
+                        DeadlineWidget.refresh(app);
                         RETRY_AFTER.remove(code);
                     }
                 });

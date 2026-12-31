@@ -1062,6 +1062,20 @@ public final class MainActivity extends Activity {
             sp.setMarginStart(dp(6));
             badges.addView(sourceBadge, sp);
         }
+        if (!task.checklist.isEmpty()) {
+            int doneSteps = 0;
+            for (ChecklistStep step : task.checklist) if (step.checked) doneSteps++;
+            boolean allStepsDone = doneSteps == task.checklist.size();
+            TextView checklistBadge = label("Checklist " + task.checklistProgress(), 12,
+                    allStepsDone ? theme.safe : theme.primary, true);
+            checklistBadge.setPadding(dp(7), dp(2), dp(7), dp(2));
+            checklistBadge.setBackground(UiTheme.rounded(this,
+                    allStepsDone ? theme.safeBg : theme.primarySoft, 8, 0, 0));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            clp.setMarginStart(dp(6));
+            badges.addView(checklistBadge, clp);
+        }
         if (task.muted && !task.done) {
             ImageView bellOff = UiTheme.iconView(this, R.drawable.ic_bell_off, theme.muted, 14);
             bellOff.setContentDescription("Alarm dibisukan");
@@ -1118,8 +1132,7 @@ public final class MainActivity extends Activity {
     private String buildMetaLine(Task task) {
         String course = courseLabel(task);
         String dl = Reminders.formatDeadline(task.deadline);
-        String progress = task.checklist.isEmpty() ? "" : task.checklistProgress() + " · ";
-        return progress + (course.isEmpty() ? dl : course + " · " + dl);
+        return course.isEmpty() ? dl : course + " · " + dl;
     }
 
     private Task findNextUpcomingTask(long now) {
@@ -2511,23 +2524,62 @@ public final class MainActivity extends Activity {
                         dialog.dismiss();
                         openNotesSheet(task);
                     }), 8);
+            addWithTopMargin(content, buildChecklistDetailRow(task), 8);
         } else {
             addWithTopMargin(content, BottomSheets.actionRow(this, theme, R.drawable.ic_edit,
                     "Edit Tugas", false, () -> {
                         dialog.dismiss();
                         openTaskEditorSheet(task);
                     }), 8);
+            addWithTopMargin(content, buildChecklistDetailRow(task), 8);
+            View dangerDiv = new View(this);
+            dangerDiv.setBackgroundColor(theme.border);
+            addWithTopMargin(content, dangerDiv, 10);
+            dangerDiv.getLayoutParams().height = Math.max(1, dp(1));
             addWithTopMargin(content, BottomSheets.actionRow(this, theme, R.drawable.ic_trash,
                     "Hapus Tugas", true, () -> {
                         dialog.dismiss();
                         confirmDelete(task);
-                    }), 8);
+                    }), 10);
         }
 
-        addWithTopMargin(content, BottomSheets.actionRow(this, theme, R.drawable.ic_tasks,
-                task.checklist.isEmpty() ? "Checklist" : "Checklist · " + task.checklistProgress(),
-                false, () -> openChecklist(task.id)), 8);
         showSheet(dialog);
+    }
+
+    private LinearLayout buildChecklistDetailRow(Task task) {
+        int doneSteps = 0;
+        for (ChecklistStep step : task.checklist) if (step.checked) doneSteps++;
+        boolean allDone = !task.checklist.isEmpty() && doneSteps == task.checklist.size();
+
+        LinearLayout item = row();
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        item.setMinimumHeight(dp(48));
+        item.setPadding(dp(14), dp(10), dp(14), dp(10));
+        item.setBackground(UiTheme.ripple(this, theme.primarySoft, 12, theme.primary, theme.ripple));
+        item.setClickable(true);
+        item.setFocusable(true);
+        item.setOnClickListener(view -> openChecklist(task.id));
+
+        item.addView(UiTheme.iconView(this, R.drawable.ic_tasks, theme.primary, 20));
+        TextView title = label("Checklist", 14, theme.primary, true);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tp.setMarginStart(dp(12));
+        item.addView(title, tp);
+
+        if (!task.checklist.isEmpty()) {
+            TextView pill = label(task.checklistProgress(), 12,
+                    allDone ? theme.safe : theme.primary, true);
+            pill.setPadding(dp(8), dp(3), dp(8), dp(3));
+            pill.setBackground(UiTheme.rounded(this,
+                    allDone ? theme.safeBg : theme.surface, 99, 0, 0));
+            item.addView(pill);
+        }
+        ImageView chevron = UiTheme.iconView(this, R.drawable.ic_chevron_right, theme.primary, 16);
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(dp(16), dp(16));
+        cp.setMarginStart(dp(6));
+        item.addView(chevron, cp);
+        return item;
     }
 
     private Task taskById(String id) {
@@ -2538,36 +2590,142 @@ public final class MainActivity extends Activity {
     private void openChecklist(String taskId) {
         Task task = taskById(taskId);
         if (task == null) return;
+        int done = 0;
+        for (ChecklistStep step : task.checklist) if (step.checked) done++;
+        int total = task.checklist.size();
+        int pct = total == 0 ? 0 : Math.round((done * 100f) / total);
+        boolean allDone = total > 0 && done == total;
+
         LinearLayout content = column();
-        content.addView(label("Checklist · " + task.checklistProgress(), 18, theme.text, true));
-        addWithTopMargin(content, label(task.title, 14, theme.muted, false), 6);
-        for (ChecklistStep step : task.checklist) {
-            LinearLayout actions = row();
-            String title = step.title;
-            if (task.group && !step.assignee.isEmpty()) title += " · " + step.assignee;
-            View checkbox = BottomSheets.actionRow(this, theme,
-                    step.checked ? R.drawable.ic_check : R.drawable.ic_tasks,
-                    title, false, () -> changeChecklist(taskId, step.id, ChecklistStep::toggle, null));
-            checkbox.setContentDescription((step.checked ? "Sudah dicentang, " : "Belum dicentang, ") + title);
-            addWeighted(actions, checkbox, 0);
-            TextView edit = actionButton("Ubah", false, () -> openChecklistEditor(task, step));
-            edit.setContentDescription("Ubah langkah " + step.title);
-            LinearLayout.LayoutParams editParams = new LinearLayout.LayoutParams(-2, -2);
-            editParams.setMarginStart(dp(8));
-            actions.addView(edit, editParams);
-            addWithTopMargin(content, actions, 8);
+        content.addView(label("Checklist", 18, theme.text, true));
+        addWithTopMargin(content, label(task.title, 13, theme.muted, false), 2);
+
+        // Hero progress banner
+        LinearLayout banner = column();
+        banner.setPadding(dp(14), dp(12), dp(14), dp(12));
+        banner.setBackground(UiTheme.heroBackground(this, theme));
+        LinearLayout bTop = row();
+        bTop.setGravity(Gravity.CENTER_VERTICAL);
+        String statusHeadline = allDone ? "Semua langkah selesai"
+                : total == 0 ? "Belum ada langkah" : pct + "% selesai";
+        bTop.addView(label(statusHeadline, 13, theme.heroText, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bTop.addView(label(done + " dari " + total + " langkah", 12, theme.heroMuted, true));
+        banner.addView(bTop);
+
+        LinearLayout track = row();
+        track.setBackground(UiTheme.rounded(this, theme.heroTrack, 99, 0, 0));
+        track.setClipToOutline(true);
+        if (total > 0 && done > 0) {
+            View fill = new View(this);
+            fill.setBackground(UiTheme.rounded(this, allDone ? theme.safe : theme.heroAccent, 99, 0, 0));
+            track.addView(fill, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, (float) done));
+            if (done < total) {
+                track.addView(new View(this), new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.MATCH_PARENT, (float) (total - done)));
+            }
         }
+        LinearLayout.LayoutParams trackParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
+        trackParams.topMargin = dp(8);
+        banner.addView(track, trackParams);
+        addWithTopMargin(content, banner, 12);
+
+        if (task.checklist.isEmpty()) {
+            LinearLayout empty = column();
+            empty.setPadding(dp(14), dp(14), dp(14), dp(14));
+            empty.setBackground(UiTheme.rounded(this, theme.surfaceAlt, 12, theme.border, 1));
+            empty.addView(label("Tambahkan langkah kecil agar tugas lebih mudah dicicil.",
+                    13, theme.muted, false));
+            addWithTopMargin(content, empty, 10);
+        }
+
+        for (ChecklistStep step : task.checklist) {
+            LinearLayout item = row();
+            item.setGravity(Gravity.CENTER_VERTICAL);
+            item.setPadding(dp(4), dp(6), dp(6), dp(6));
+            item.setBackground(UiTheme.rounded(this, theme.surfaceAlt, 12, theme.border, 1));
+
+            FrameLayout checkHit = new FrameLayout(this);
+            checkHit.setClickable(true);
+            checkHit.setFocusable(true);
+            checkHit.setContentDescription((step.checked ? "Sudah dicentang, " : "Belum dicentang, ")
+                    + step.title);
+            View circleBg = new View(this);
+            circleBg.setBackground(UiTheme.rounded(this,
+                    step.checked ? theme.done : 0x00000000, 99,
+                    step.checked ? theme.done : theme.border, 2));
+            checkHit.addView(circleBg, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
+            if (step.checked) {
+                checkHit.addView(UiTheme.iconView(this, R.drawable.ic_check, theme.onPrimary, 14),
+                        new FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER));
+            }
+            checkHit.setOnClickListener(view ->
+                    changeChecklist(taskId, step.id, ChecklistStep::toggle, null));
+            item.addView(checkHit, new LinearLayout.LayoutParams(dp(48), dp(48)));
+
+            LinearLayout info = column();
+            info.setPadding(dp(4), dp(4), dp(4), dp(4));
+            info.setClickable(true);
+            info.setFocusable(true);
+            info.setOnClickListener(view ->
+                    changeChecklist(taskId, step.id, ChecklistStep::toggle, null));
+            TextView stepTitle = label(step.title, 14,
+                    step.checked ? theme.muted : theme.text, !step.checked);
+            if (step.checked) {
+                stepTitle.setPaintFlags(stepTitle.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
+            }
+            info.addView(stepTitle);
+
+            if (task.group && !step.assignee.isEmpty()) {
+                LinearLayout pjRow = row();
+                pjRow.setGravity(Gravity.CENTER_VERTICAL);
+                pjRow.setPadding(dp(4), dp(3), dp(8), dp(3));
+                pjRow.setBackground(UiTheme.rounded(this, theme.chipBg, 99, 0, 0));
+                String initial = step.assignee.trim().isEmpty() ? "?"
+                        : step.assignee.trim().substring(0, 1).toUpperCase(Locale.ROOT);
+                TextView avatar = label(initial, 10, theme.primary, true);
+                avatar.setGravity(Gravity.CENTER);
+                avatar.setBackground(UiTheme.rounded(this, theme.primarySoft, 99, 0, 0));
+                pjRow.addView(avatar, new LinearLayout.LayoutParams(dp(18), dp(18)));
+                TextView pjName = label(step.assignee, 12, theme.muted, false);
+                LinearLayout.LayoutParams pnParams = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                pnParams.setMarginStart(dp(5));
+                pjRow.addView(pjName, pnParams);
+                LinearLayout.LayoutParams pjParams = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                pjParams.topMargin = dp(4);
+                info.addView(pjRow, pjParams);
+            }
+            item.addView(info, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            item.addView(iconSquareButton(R.drawable.ic_edit, 0x00000000, theme.muted, 0,
+                    "Ubah langkah " + step.title, () -> openChecklistEditor(task, step)));
+            addWithTopMargin(content, item, 8);
+        }
+
         TextView add = actionButton("Tambah langkah", true, () -> openChecklistEditor(task, null));
         add.setEnabled(task.checklist.size() < ChecklistStep.MAX_STEPS);
-        addWithTopMargin(content, add, 12);
-        addWithTopMargin(content, actionButton("Kembali ke tugas", false, () -> openTaskDetailSheet(task)), 8);
+        addWithTopMargin(content, add, 14);
+
+        TextView back = label("Kembali ke detail tugas", 13, theme.muted, true);
+        back.setGravity(Gravity.CENTER);
+        back.setMinimumHeight(dp(44));
+        back.setBackground(UiTheme.ripple(this, 0x00000000, 10, 0, theme.ripple));
+        back.setClickable(true);
+        back.setFocusable(true);
+        back.setOnClickListener(view -> openTaskDetailSheet(task));
+        addWithTopMargin(content, back, 6);
         showSheet(BottomSheets.create(this, theme, content));
     }
 
     private void openChecklistEditor(Task task, ChecklistStep step) {
         LinearLayout content = column();
         content.addView(label(step == null ? "Tambah Langkah" : "Ubah Langkah", 18, theme.text, true));
-        EditText name = BottomSheets.styledField(this, theme, content, "Langkah",
+        EditText name = BottomSheets.styledField(this, theme, content, "Langkah *",
                 step == null ? "" : step.title, 200, false);
         EditText person = task.group ? BottomSheets.styledField(this, theme, content,
                 "Penanggung jawab (opsional)", step == null ? "" : step.assignee, 100, false) : null;

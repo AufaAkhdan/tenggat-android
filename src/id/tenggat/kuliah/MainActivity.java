@@ -146,6 +146,7 @@ public final class MainActivity extends Activity {
     private boolean searchOpen;
     private String searchQuery = "";
     private YearMonth calendarMonth = YearMonth.now();
+    private LocalDate selectedCalendarDate = LocalDate.now();
 
     private int insetTop;
     private int insetBottom;
@@ -202,6 +203,8 @@ public final class MainActivity extends Activity {
             searchOpen = state.getBoolean("searchOpen", false);
             searchQuery = state.getString("searchQuery", "");
             calendarMonth = YearMonth.parse(state.getString("calendarMonth", calendarMonth.toString()));
+            selectedCalendarDate = LocalDate.parse(
+                    state.getString("selectedCalendarDate", selectedCalendarDate.toString()));
         }
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         store = new TaskStore(this);
@@ -270,6 +273,7 @@ public final class MainActivity extends Activity {
         state.putBoolean("searchOpen", searchOpen);
         state.putString("searchQuery", searchQuery);
         state.putString("calendarMonth", calendarMonth.toString());
+        state.putString("selectedCalendarDate", selectedCalendarDate.toString());
         super.onSaveInstanceState(state);
     }
 
@@ -1462,50 +1466,102 @@ public final class MainActivity extends Activity {
             }
         }
         addWithTopMargin(contentContainer, coursesCard, 8);
-        LinearLayout monthly = card(theme.surface, theme.border);
+        LinearLayout monthly = column();
+        monthly.setBackground(UiTheme.rounded(this, theme.surface, 16, theme.border, 1));
+        monthly.setClipToOutline(true);
         renderMonthlyCalendar(monthly);
         addWithTopMargin(contentContainer, monthly, 12);
     }
 
     private void renderMonthlyCalendar(LinearLayout monthly) {
         monthly.removeAllViews();
-        monthly.addView(label("Kalender Bulanan", 16, theme.text, true));
-        String heading = calendarMonth.format(DateTimeFormatter.ofPattern("MMMM yyyy", Reminders.INDONESIAN));
-        addWithTopMargin(monthly, label(heading, 15, theme.text, true), 6);
-        LinearLayout controls = row();
-        TextView previous = actionButton("‹", false, () -> {
-            calendarMonth = calendarMonth.minusMonths(1);
-            renderMonthlyCalendar(monthly);
-        });
-        previous.setContentDescription("Bulan sebelumnya");
-        addWeighted(controls, previous, 0);
-        addWeighted(controls, actionButton("Hari ini", false, () -> {
+        ZoneId zone = ZoneId.systemDefault();
+        Map<LocalDate, List<Task>> byDate = new HashMap<>();
+        int monthTaskCount = 0;
+        for (Task task : tasks) {
+            LocalDate date = Instant.ofEpochMilli(task.deadline).atZone(zone).toLocalDate();
+            if (YearMonth.from(date).equals(calendarMonth)) {
+                byDate.computeIfAbsent(date, ignored -> new ArrayList<>()).add(task);
+                monthTaskCount++;
+            }
+        }
+        if (!YearMonth.from(selectedCalendarDate).equals(calendarMonth)) {
+            int clamped = Math.min(selectedCalendarDate.getDayOfMonth(),
+                    calendarMonth.lengthOfMonth());
+            selectedCalendarDate = calendarMonth.atDay(clamped);
+        }
+
+        // Tinted hero month header band
+        LinearLayout headerBand = row();
+        headerBand.setGravity(Gravity.CENTER_VERTICAL);
+        headerBand.setPadding(dp(14), dp(12), dp(12), dp(12));
+        headerBand.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{theme.heroStart, theme.heroEnd}));
+        LinearLayout headText = column();
+        String rawHeading = calendarMonth.format(
+                DateTimeFormatter.ofPattern("MMMM yyyy", Reminders.INDONESIAN));
+        String heading = rawHeading.isEmpty() ? rawHeading
+                : rawHeading.substring(0, 1).toUpperCase(Reminders.INDONESIAN)
+                + rawHeading.substring(1);
+        headText.addView(label(heading, 16, theme.heroText, true));
+        addWithTopMargin(headText, label(monthTaskCount + " tenggat bulan ini",
+                12, theme.heroMuted, false), 2);
+        headerBand.addView(headText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView todayBtn = label("Hari ini", 12, theme.text, true);
+        todayBtn.setGravity(Gravity.CENTER);
+        todayBtn.setMinimumHeight(dp(36));
+        todayBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        todayBtn.setBackground(UiTheme.ripple(this, theme.surface, 10, theme.heroBorder, theme.ripple));
+        todayBtn.setClickable(true);
+        todayBtn.setFocusable(true);
+        todayBtn.setOnClickListener(view -> {
             calendarMonth = YearMonth.now();
-            renderMonthlyCalendar(monthly);
-        }), 6);
-        TextView next = actionButton("›", false, () -> {
-            calendarMonth = calendarMonth.plusMonths(1);
+            selectedCalendarDate = LocalDate.now(zone);
             renderMonthlyCalendar(monthly);
         });
-        next.setContentDescription("Bulan berikutnya");
-        addWeighted(controls, next, 6);
-        addWithTopMargin(monthly, controls, 8);
+        headerBand.addView(todayBtn);
+
+        FrameLayout prevBtn = calendarNavButton(R.drawable.ic_chevron_left, "Bulan sebelumnya", () -> {
+            calendarMonth = calendarMonth.minusMonths(1);
+            int clamped = Math.min(selectedCalendarDate.getDayOfMonth(), calendarMonth.lengthOfMonth());
+            selectedCalendarDate = calendarMonth.atDay(clamped);
+            renderMonthlyCalendar(monthly);
+        });
+        LinearLayout.LayoutParams prevP = new LinearLayout.LayoutParams(dp(36), dp(36));
+        prevP.setMarginStart(dp(6));
+        headerBand.addView(prevBtn, prevP);
+
+        FrameLayout nextBtn = calendarNavButton(R.drawable.ic_chevron_right, "Bulan berikutnya", () -> {
+            calendarMonth = calendarMonth.plusMonths(1);
+            int clamped = Math.min(selectedCalendarDate.getDayOfMonth(), calendarMonth.lengthOfMonth());
+            selectedCalendarDate = calendarMonth.atDay(clamped);
+            renderMonthlyCalendar(monthly);
+        });
+        LinearLayout.LayoutParams nextP = new LinearLayout.LayoutParams(dp(36), dp(36));
+        nextP.setMarginStart(dp(4));
+        headerBand.addView(nextBtn, nextP);
+        monthly.addView(headerBand);
+
+        View headerDiv = new View(this);
+        headerDiv.setBackgroundColor(theme.heroBorder);
+        monthly.addView(headerDiv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+
+        // Grid body
+        LinearLayout gridBody = column();
+        gridBody.setPadding(dp(10), dp(10), dp(10), dp(10));
         LinearLayout weekdays = row();
         for (String day : new String[]{"Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"}) {
             TextView caption = label(day, 12, theme.muted, true);
             caption.setGravity(Gravity.CENTER);
             addWeighted(weekdays, caption, 0);
         }
-        addWithTopMargin(monthly, weekdays, 10);
+        gridBody.addView(weekdays);
 
-        ZoneId zone = ZoneId.systemDefault();
-        Map<LocalDate, List<Task>> byDate = new HashMap<>();
-        for (Task task : tasks) {
-            LocalDate date = Instant.ofEpochMilli(task.deadline).atZone(zone).toLocalDate();
-            if (YearMonth.from(date).equals(calendarMonth)) {
-                byDate.computeIfAbsent(date, ignored -> new ArrayList<>()).add(task);
-            }
-        }
+        long now = System.currentTimeMillis();
         int offset = calendarMonth.atDay(1).getDayOfWeek().getValue() - 1;
         LocalDate today = LocalDate.now(zone);
         int cells = ((offset + calendarMonth.lengthOfMonth() + 6) / 7) * 7;
@@ -1513,7 +1569,7 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < cells; i++) {
             if (i % 7 == 0) {
                 week = row();
-                addWithTopMargin(monthly, week, 2);
+                addWithTopMargin(gridBody, week, 2);
             }
             int day = i - offset + 1;
             if (day < 1 || day > calendarMonth.lengthOfMonth()) {
@@ -1521,25 +1577,140 @@ public final class MainActivity extends Activity {
                 continue;
             }
             LocalDate date = calendarMonth.atDay(day);
-            int count = byDate.getOrDefault(date, Collections.emptyList()).size();
-            String marker = count >= 3 ? "•••" : count == 0 ? "" : "•";
-            TextView cell = label(day + "\n" + marker, 13,
-                    count >= 3 ? theme.urgent : count > 0 ? theme.primary : theme.text,
-                    count >= 3 || date.equals(today));
+            List<Task> dayList = byDate.getOrDefault(date, Collections.emptyList());
+            int count = dayList.size();
+            boolean isToday = date.equals(today);
+            boolean isSelected = date.equals(selectedCalendarDate);
+
+            LinearLayout cell = column();
             cell.setGravity(Gravity.CENTER);
-            cell.setMinimumHeight(dp(44));
-            cell.setBackground(UiTheme.ripple(this, date.equals(today) ? theme.primarySoft
-                    : count >= 3 ? theme.urgentBg : theme.surface, 8, 0, theme.ripple));
+            cell.setMinimumHeight(dp(46));
+            cell.setPadding(dp(2), dp(3), dp(2), dp(3));
+            cell.setBackground(UiTheme.ripple(this,
+                    count >= 3 && !isSelected ? theme.urgentBg : 0x00000000,
+                    10, 0, theme.ripple));
             cell.setContentDescription(TODAY.format(date) + ", " + count + " tugas");
+            cell.setClickable(true);
             cell.setFocusable(true);
-            cell.setOnClickListener(view -> openCalendarDay(date));
+            cell.setOnClickListener(view -> {
+                selectedCalendarDate = date;
+                renderMonthlyCalendar(monthly);
+                openCalendarDay(date);
+            });
+
+            TextView badge = label(String.valueOf(day), 12,
+                    isSelected ? theme.onPrimary
+                            : isToday ? theme.primary
+                            : count >= 3 ? theme.urgent : theme.text,
+                    isSelected || isToday || count >= 3);
+            badge.setGravity(Gravity.CENTER);
+            badge.setBackground(isSelected
+                    ? UiTheme.rounded(this, theme.primary, 99, 0, 0)
+                    : isToday
+                    ? UiTheme.rounded(this, theme.primarySoft, 99, theme.primary, 1)
+                    : null);
+            cell.addView(badge, new LinearLayout.LayoutParams(dp(28), dp(28)));
+
+            LinearLayout dots = row();
+            dots.setGravity(Gravity.CENTER);
+            int dotLimit = Math.min(3, count);
+            for (int d = 0; d < dotLimit; d++) {
+                Task item = dayList.get(d);
+                int dotColor = item.done ? theme.done
+                        : (item.deadline - now) <= 0 ? theme.overdue
+                        : (item.deadline - now) <= Task.URGENT_WINDOW ? theme.urgent
+                        : theme.primary;
+                View dot = new View(this);
+                dot.setBackground(UiTheme.rounded(this, dotColor, 99, 0, 0));
+                LinearLayout.LayoutParams dpParams = new LinearLayout.LayoutParams(dp(5), dp(5));
+                if (d > 0) dpParams.setMarginStart(dp(2));
+                dots.addView(dot, dpParams);
+            }
+            LinearLayout.LayoutParams dotsP = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(7));
+            dotsP.topMargin = dp(2);
+            cell.addView(dots, dotsP);
+
             addWeighted(week, cell, 0);
         }
+
+        // Compact 1-line legend
+        View legendDiv = new View(this);
+        legendDiv.setBackgroundColor(theme.border);
+        addWithTopMargin(gridBody, legendDiv, 8);
+        legendDiv.getLayoutParams().height = Math.max(1, dp(1));
+
+        LinearLayout legend = row();
+        legend.setGravity(Gravity.CENTER_VERTICAL);
+        legend.addView(calendarLegendItem("Aman", theme.primary));
+        LinearLayout urgentItem = calendarLegendItem("Mendesak", theme.urgent);
+        LinearLayout.LayoutParams uiP = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        uiP.setMarginStart(dp(12));
+        legend.addView(urgentItem, uiP);
+        LinearLayout overdueItem = calendarLegendItem("Lewat", theme.overdue);
+        LinearLayout.LayoutParams oiP = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        oiP.setMarginStart(dp(12));
+        legend.addView(overdueItem, oiP);
+        addWithTopMargin(gridBody, legend, 8);
+        monthly.addView(gridBody);
+
+        // Footer summary strip
+        View footDiv = new View(this);
+        footDiv.setBackgroundColor(theme.border);
+        monthly.addView(footDiv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+
+        List<Task> selTasks = byDate.getOrDefault(selectedCalendarDate, Collections.emptyList());
+        String shortLabel = selectedCalendarDate.format(
+                DateTimeFormatter.ofPattern("EEE, d MMM", Reminders.INDONESIAN));
+        LinearLayout footer = row();
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        footer.setPadding(dp(14), dp(11), dp(14), dp(11));
+        footer.setBackground(UiTheme.ripple(this, theme.surfaceAlt, 0, 0, theme.ripple));
+        footer.setClickable(true);
+        footer.setFocusable(true);
+        footer.setOnClickListener(view -> openCalendarDay(selectedCalendarDate));
+        footer.addView(label(shortLabel + " · " + selTasks.size() + " tugas",
+                12, theme.text, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        footer.addView(label("Lihat", 12, theme.primary, true));
+        ImageView fChev = UiTheme.iconView(this, R.drawable.ic_chevron_right, theme.primary, 14);
+        LinearLayout.LayoutParams fcP = new LinearLayout.LayoutParams(dp(14), dp(14));
+        fcP.setMarginStart(dp(4));
+        footer.addView(fChev, fcP);
+        monthly.addView(footer);
+    }
+
+    private FrameLayout calendarNavButton(int iconResId, String description, Runnable action) {
+        FrameLayout btn = new FrameLayout(this);
+        btn.setBackground(UiTheme.ripple(this, theme.surface, 10, theme.heroBorder, theme.ripple));
+        btn.setClickable(true);
+        btn.setFocusable(true);
+        btn.setContentDescription(description);
+        btn.addView(UiTheme.iconView(this, iconResId, theme.text, 16),
+                new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER));
+        btn.setOnClickListener(view -> action.run());
+        return btn;
+    }
+
+    private LinearLayout calendarLegendItem(String text, int dotColor) {
+        LinearLayout item = row();
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        View dot = new View(this);
+        dot.setBackground(UiTheme.rounded(this, dotColor, 99, 0, 0));
+        item.addView(dot, new LinearLayout.LayoutParams(dp(6), dp(6)));
+        TextView lbl = label(text, 12, theme.muted, false);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMarginStart(dp(5));
+        item.addView(lbl, lp);
+        return item;
     }
 
     private void openCalendarDay(LocalDate date) {
         LinearLayout content = column();
-        content.addView(label(TODAY.format(date), 18, theme.text, true));
         ZoneId zone = ZoneId.systemDefault();
         List<Task> dayTasks = new ArrayList<>();
         for (Task task : tasks) {
@@ -1548,17 +1719,72 @@ public final class MainActivity extends Activity {
             }
         }
         dayTasks.sort(Comparator.comparingLong(task -> task.deadline));
-        if (dayTasks.isEmpty()) addWithTopMargin(content, label("Tidak ada tugas.", 14, theme.muted, false), 8);
+
+        LinearLayout header = row();
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(label(TODAY.format(date), 17, theme.text, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView countPill = label(dayTasks.size() + " tugas", 12,
+                dayTasks.size() >= 3 ? theme.urgent : theme.primary, true);
+        countPill.setPadding(dp(9), dp(4), dp(9), dp(4));
+        countPill.setBackground(UiTheme.rounded(this,
+                dayTasks.size() >= 3 ? theme.urgentBg : theme.primarySoft, 99, 0, 0));
+        header.addView(countPill);
+        content.addView(header);
+
+        Dialog dialog = BottomSheets.create(this, theme, content);
+        if (dayTasks.isEmpty()) {
+            LinearLayout empty = column();
+            empty.setPadding(dp(14), dp(14), dp(14), dp(14));
+            empty.setBackground(UiTheme.rounded(this, theme.surfaceAlt, 12, theme.border, 1));
+            empty.addView(label("Tidak ada tugas pada tanggal ini.", 13, theme.muted, false));
+            addWithTopMargin(content, empty, 10);
+        }
+        long now = System.currentTimeMillis();
         DateTimeFormatter timeFormat = DateTimeFormatter.ofPattern("HH.mm", Reminders.INDONESIAN);
         for (Task task : dayTasks) {
-            String time = timeFormat.format(Instant.ofEpochMilli(task.deadline).atZone(zone));
-            addWithTopMargin(content, BottomSheets.actionRow(this, theme,
-                    task.done ? R.drawable.ic_check : R.drawable.ic_clock, time + " · " + task.title,
-                    false, () -> openTaskDetailSheet(task)), 8);
+            int stripeColor = urgencyColor(task, task.deadline - now);
+            LinearLayout item = row();
+            item.setGravity(Gravity.CENTER_VERTICAL);
+            item.setMinimumHeight(dp(52));
+            item.setBackground(UiTheme.ripple(this, theme.surfaceAlt, 12, 0, theme.ripple));
+            item.setClipToOutline(true);
+            item.setClickable(true);
+            item.setFocusable(true);
+            item.setOnClickListener(view -> openTaskDetailSheet(task));
+
+            View stripe = new View(this);
+            stripe.setBackgroundColor(stripeColor);
+            item.addView(stripe, new LinearLayout.LayoutParams(dp(4), ViewGroup.LayoutParams.MATCH_PARENT));
+
+            LinearLayout info = column();
+            info.setPadding(dp(10), dp(9), dp(8), dp(9));
+            TextView tTitle = label(task.title, 13, theme.text, true);
+            tTitle.setMaxLines(1);
+            tTitle.setEllipsize(TextUtils.TruncateAt.END);
+            info.addView(tTitle);
+            String course = courseLabel(task);
+            if (!course.isEmpty()) {
+                TextView tCourse = label(course, 12, theme.muted, false);
+                tCourse.setMaxLines(1);
+                tCourse.setEllipsize(TextUtils.TruncateAt.END);
+                addWithTopMargin(info, tCourse, 1);
+            }
+            item.addView(info, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            String rightText = task.done ? "Selesai"
+                    : timeFormat.format(Instant.ofEpochMilli(task.deadline).atZone(zone));
+            TextView timeLabel = label(rightText, 12, stripeColor, true);
+            timeLabel.setPadding(0, 0, dp(12), 0);
+            item.addView(timeLabel);
+            addWithTopMargin(content, item, 8);
         }
+
         addWithTopMargin(content, actionButton("Tambah tugas di tanggal ini", true,
-                () -> openTaskEditorSheet(null, date)), 12);
-        showSheet(BottomSheets.create(this, theme, content));
+                () -> openTaskEditorSheet(null, date)), 14);
+        addWithTopMargin(content, actionButton("Tutup", false, dialog::dismiss), 8);
+        showSheet(dialog);
     }
 
     // ==================== TAB 2: PENGINGAT & PROFIL ====================

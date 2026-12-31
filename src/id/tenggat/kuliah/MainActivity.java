@@ -1797,28 +1797,113 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private FrameLayout buildPillSwitch(boolean checked, String description, Runnable onToggle) {
+        FrameLayout hit = new FrameLayout(this);
+        hit.setClickable(true);
+        hit.setFocusable(true);
+        hit.setContentDescription(description);
+        hit.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+        hit.setOnClickListener(view -> onToggle.run());
+
+        FrameLayout track = new FrameLayout(this);
+        track.setPadding(dp(3), dp(3), dp(3), dp(3));
+        track.setBackground(UiTheme.rounded(this,
+                checked ? theme.primary : theme.chipBg, 99,
+                checked ? theme.primary : theme.border, 1));
+        hit.addView(track, new FrameLayout.LayoutParams(dp(46), dp(26), Gravity.CENTER));
+
+        View thumb = new View(this);
+        thumb.setBackground(UiTheme.rounded(this, 0xFFFFFFFF, 99, 0, 0));
+        track.addView(thumb, new FrameLayout.LayoutParams(dp(20), dp(20),
+                Gravity.CENTER_VERTICAL | (checked ? Gravity.END : Gravity.START)));
+        return hit;
+    }
+
     private void renderDailySummarySettings() {
         LinearLayout summary = card(theme.surface, theme.border);
-        summary.addView(label("Ringkasan Harian", 16, theme.text, true));
         boolean enabled = DailySummary.enabled(this);
         int minutes = DailySummary.minutes(this);
-        LinearLayout actions = row();
-        addWeighted(actions, actionButton(enabled ? "Nonaktifkan" : "Aktifkan", enabled, () -> {
-            preferences().edit().putBoolean(DailySummary.ENABLED, !enabled).apply();
-            DailySummary.schedule(this);
-            renderCurrentTab();
-        }), 0);
         String time = String.format(Locale.ROOT, "%02d.%02d", minutes / 60, minutes % 60);
-        TextView chooseTime = actionButton(time, false, () -> new TimePickerDialog(this, theme.dialogTheme,
-                (view, hour, minute) -> {
+
+        LinearLayout header = row();
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout iconBox = new FrameLayout(this);
+        iconBox.setBackground(UiTheme.rounded(this, enabled ? theme.primarySoft : theme.chipBg, 10, 0, 0));
+        iconBox.addView(UiTheme.iconView(this, R.drawable.ic_sun,
+                enabled ? theme.primary : theme.muted, 18),
+                new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
+        header.addView(iconBox, new LinearLayout.LayoutParams(dp(36), dp(36)));
+
+        LinearLayout textCol = column();
+        textCol.addView(label("Ringkasan Harian", 15, theme.text, true));
+        addWithTopMargin(textCol, label(enabled
+                ? "Aktif · " + time + " WIB setiap hari"
+                : "Nonaktif sementara", 12, theme.muted, false), 2);
+        LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textParams.setMarginStart(dp(12));
+        header.addView(textCol, textParams);
+
+        header.addView(buildPillSwitch(enabled,
+                enabled ? "Nonaktifkan ringkasan harian" : "Aktifkan ringkasan harian", () -> {
+                    preferences().edit().putBoolean(DailySummary.ENABLED, !enabled).apply();
+                    DailySummary.schedule(this);
+                    renderCurrentTab();
+                }));
+        summary.addView(header);
+
+        LinearLayout tray = row();
+        tray.setPadding(dp(4), dp(4), dp(4), dp(4));
+        tray.setBackground(UiTheme.rounded(this, theme.bg, 14, theme.border, 1));
+        int[] presets = {6 * 60 + 30, 7 * 60, 8 * 60, 20 * 60};
+        for (int i = 0; i < presets.length; i++) {
+            final int preset = presets[i];
+            final String presetLabel = String.format(Locale.ROOT, "%02d.%02d",
+                    preset / 60, preset % 60);
+            boolean active = minutes == preset;
+            TextView chip = label(presetLabel, 12, active ? theme.onPrimary : theme.muted, true);
+            chip.setGravity(Gravity.CENTER);
+            chip.setMinimumHeight(dp(40));
+            chip.setPadding(dp(4), dp(8), dp(4), dp(8));
+            chip.setBackground(UiTheme.ripple(this, active ? theme.primary : 0x00000000,
+                    10, 0, theme.ripple));
+            chip.setClickable(true);
+            chip.setFocusable(true);
+            chip.setSelected(active);
+            chip.setOnClickListener(view -> {
+                preferences().edit().putInt(DailySummary.MINUTES, preset).apply();
+                DailySummary.schedule(this);
+                renderCurrentTab();
+                showSnackbar("Jam ringkasan harian: " + presetLabel + " WIB", null, null);
+            });
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) cp.setMarginStart(dp(4));
+            tray.addView(chip, cp);
+        }
+        addWithTopMargin(summary, tray, 12);
+
+        LinearLayout customRow = row();
+        customRow.setGravity(Gravity.CENTER_VERTICAL);
+        customRow.addView(label("Atau pilih jam lainnya", 12, theme.muted, false),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView chooseTime = label(time + " WIB · Ubah", 12, theme.primary, true);
+        chooseTime.setGravity(Gravity.CENTER);
+        chooseTime.setMinimumHeight(dp(36));
+        chooseTime.setPadding(dp(10), dp(6), dp(10), dp(6));
+        chooseTime.setBackground(UiTheme.ripple(this, theme.primarySoft, 10, 0, theme.ripple));
+        chooseTime.setContentDescription("Ubah jam ringkasan harian, " + time);
+        chooseTime.setClickable(true);
+        chooseTime.setFocusable(true);
+        chooseTime.setOnClickListener(view -> new TimePickerDialog(this, theme.dialogTheme,
+                (picker, hour, minute) -> {
                     preferences().edit().putInt(DailySummary.MINUTES, hour * 60 + minute).apply();
                     DailySummary.schedule(this);
                     renderCurrentTab();
                 }, minutes / 60, minutes % 60, true).show());
-        chooseTime.setContentDescription("Ubah jam ringkasan harian, " + time);
-        addWeighted(actions, chooseTime, 8);
-        addWithTopMargin(summary, label(enabled ? "Aktif" : "Nonaktif", 13, theme.muted, false), 6);
-        addWithTopMargin(summary, actions, 8);
+        customRow.addView(chooseTime);
+        addWithTopMargin(summary, customRow, 10);
+
         addWithTopMargin(contentContainer, summary, 12);
     }
 

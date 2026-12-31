@@ -48,6 +48,7 @@ import java.io.IOException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -142,6 +143,7 @@ public final class MainActivity extends Activity {
     private boolean showGroups;
     private boolean searchOpen;
     private String searchQuery = "";
+    private YearMonth calendarMonth = YearMonth.now();
 
     private int insetTop;
     private int insetBottom;
@@ -193,6 +195,7 @@ public final class MainActivity extends Activity {
             showGroups = state.getBoolean("showGroups", false);
             searchOpen = state.getBoolean("searchOpen", false);
             searchQuery = state.getString("searchQuery", "");
+            calendarMonth = YearMonth.parse(state.getString("calendarMonth", calendarMonth.toString()));
         }
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         store = new TaskStore(this);
@@ -256,6 +259,7 @@ public final class MainActivity extends Activity {
         state.putBoolean("showGroups", showGroups);
         state.putBoolean("searchOpen", searchOpen);
         state.putString("searchQuery", searchQuery);
+        state.putString("calendarMonth", calendarMonth.toString());
         super.onSaveInstanceState(state);
     }
 
@@ -1435,6 +1439,103 @@ public final class MainActivity extends Activity {
             }
         }
         addWithTopMargin(contentContainer, coursesCard, 8);
+        LinearLayout monthly = card(theme.surface, theme.border);
+        renderMonthlyCalendar(monthly);
+        addWithTopMargin(contentContainer, monthly, 12);
+    }
+
+    private void renderMonthlyCalendar(LinearLayout monthly) {
+        monthly.removeAllViews();
+        monthly.addView(label("Kalender Bulanan", 16, theme.text, true));
+        String heading = calendarMonth.format(DateTimeFormatter.ofPattern("MMMM yyyy", Reminders.INDONESIAN));
+        addWithTopMargin(monthly, label(heading, 15, theme.text, true), 6);
+        LinearLayout controls = row();
+        TextView previous = actionButton("‹", false, () -> {
+            calendarMonth = calendarMonth.minusMonths(1);
+            renderMonthlyCalendar(monthly);
+        });
+        previous.setContentDescription("Bulan sebelumnya");
+        addWeighted(controls, previous, 0);
+        addWeighted(controls, actionButton("Hari ini", false, () -> {
+            calendarMonth = YearMonth.now();
+            renderMonthlyCalendar(monthly);
+        }), 6);
+        TextView next = actionButton("›", false, () -> {
+            calendarMonth = calendarMonth.plusMonths(1);
+            renderMonthlyCalendar(monthly);
+        });
+        next.setContentDescription("Bulan berikutnya");
+        addWeighted(controls, next, 6);
+        addWithTopMargin(monthly, controls, 8);
+        LinearLayout weekdays = row();
+        for (String day : new String[]{"Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"}) {
+            TextView caption = label(day, 12, theme.muted, true);
+            caption.setGravity(Gravity.CENTER);
+            addWeighted(weekdays, caption, 0);
+        }
+        addWithTopMargin(monthly, weekdays, 10);
+
+        ZoneId zone = ZoneId.systemDefault();
+        Map<LocalDate, List<Task>> byDate = new HashMap<>();
+        for (Task task : tasks) {
+            LocalDate date = Instant.ofEpochMilli(task.deadline).atZone(zone).toLocalDate();
+            if (YearMonth.from(date).equals(calendarMonth)) {
+                byDate.computeIfAbsent(date, ignored -> new ArrayList<>()).add(task);
+            }
+        }
+        int offset = calendarMonth.atDay(1).getDayOfWeek().getValue() - 1;
+        LocalDate today = LocalDate.now(zone);
+        int cells = ((offset + calendarMonth.lengthOfMonth() + 6) / 7) * 7;
+        LinearLayout week = null;
+        for (int i = 0; i < cells; i++) {
+            if (i % 7 == 0) {
+                week = row();
+                addWithTopMargin(monthly, week, 2);
+            }
+            int day = i - offset + 1;
+            if (day < 1 || day > calendarMonth.lengthOfMonth()) {
+                addWeighted(week, new View(this), 0);
+                continue;
+            }
+            LocalDate date = calendarMonth.atDay(day);
+            int count = byDate.getOrDefault(date, Collections.emptyList()).size();
+            String marker = count >= 3 ? "•••" : count == 0 ? "" : "•";
+            TextView cell = label(day + "\n" + marker, 13,
+                    count >= 3 ? theme.urgent : count > 0 ? theme.primary : theme.text,
+                    count >= 3 || date.equals(today));
+            cell.setGravity(Gravity.CENTER);
+            cell.setMinimumHeight(dp(44));
+            cell.setBackground(UiTheme.ripple(this, date.equals(today) ? theme.primarySoft
+                    : count >= 3 ? theme.urgentBg : theme.surface, 8, 0, theme.ripple));
+            cell.setContentDescription(TODAY.format(date) + ", " + count + " tugas");
+            cell.setFocusable(true);
+            cell.setOnClickListener(view -> openCalendarDay(date));
+            addWeighted(week, cell, 0);
+        }
+    }
+
+    private void openCalendarDay(LocalDate date) {
+        LinearLayout content = column();
+        content.addView(label(TODAY.format(date), 18, theme.text, true));
+        ZoneId zone = ZoneId.systemDefault();
+        List<Task> dayTasks = new ArrayList<>();
+        for (Task task : tasks) {
+            if (Instant.ofEpochMilli(task.deadline).atZone(zone).toLocalDate().equals(date)) {
+                dayTasks.add(task);
+            }
+        }
+        dayTasks.sort(Comparator.comparingLong(task -> task.deadline));
+        if (dayTasks.isEmpty()) addWithTopMargin(content, label("Tidak ada tugas.", 14, theme.muted, false), 8);
+        for (Task task : dayTasks) {
+            String time = String.format(Locale.ROOT, "%tH.%tM",
+                    Instant.ofEpochMilli(task.deadline).atZone(zone), Instant.ofEpochMilli(task.deadline).atZone(zone));
+            addWithTopMargin(content, BottomSheets.actionRow(this, theme,
+                    task.done ? R.drawable.ic_check : R.drawable.ic_clock, time + " · " + task.title,
+                    false, () -> openTaskDetailSheet(task)), 8);
+        }
+        addWithTopMargin(content, actionButton("Tambah tugas di tanggal ini", true,
+                () -> openTaskEditorSheet(null, date)), 12);
+        showSheet(BottomSheets.create(this, theme, content));
     }
 
     // ==================== TAB 2: PENGINGAT & PROFIL ====================
@@ -1907,6 +2008,10 @@ public final class MainActivity extends Activity {
     }
 
     private void openTaskEditorSheet(Task existing) {
+        openTaskEditorSheet(existing, null);
+    }
+
+    private void openTaskEditorSheet(Task existing, LocalDate requestedDate) {
         LinearLayout content = column();
         LinearLayout head = row();
         head.setGravity(Gravity.CENTER_VERTICAL);
@@ -1954,6 +2059,9 @@ public final class MainActivity extends Activity {
         // Quick deadline presets
         addWithTopMargin(content, label("Tenggat cepat", 13, theme.muted, true), 12);
         long initial = existing == null ? defaultEndOfDayMillis(0) : existing.deadline;
+        if (requestedDate != null) {
+            initial = requestedDate.atTime(23, 59).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        }
         final long[] deadline = {initial - initial % 60_000};
         final TextView dateButton = actionButton(Reminders.formatDeadline(deadline[0]), false, () -> {});
 
@@ -1998,7 +2106,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             boolean newDeadline = existing == null || existing.deadline != deadline[0];
-            if (newDeadline && deadline[0] <= System.currentTimeMillis()) {
+            if (requestedDate == null && newDeadline && deadline[0] <= System.currentTimeMillis()) {
                 showSnackbar("Pilih tenggat yang masih akan datang.", null, null);
                 return;
             }

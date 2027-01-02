@@ -3,6 +3,7 @@ package id.tenggat.kuliah;
 import java.io.IOException;
 import java.net.URI;
 import java.time.DateTimeException;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -75,7 +76,10 @@ final class MoodleCalendar {
                 components.pop();
                 complete = components.isEmpty();
             } else if (event != null && components.size() == 2) {
-                event.put(key, value);
+                int param = key.indexOf(';');
+                String name = (param < 0 ? key : key.substring(0, param)).toUpperCase(Locale.ROOT);
+                // Only date properties need their parameters (e.g. TZID).
+                event.put("DTSTART".equals(name) || "DTEND".equals(name) ? key : name, value);
             }
         }
 
@@ -161,8 +165,11 @@ final class MoodleCalendar {
             String[] parts = property.getKey().split(";");
             if (!name.equalsIgnoreCase(parts[0])) continue;
             String value = property.getValue();
-            if (value.length() == 8) return -1;
             try {
+                if (value.length() == 8) {
+                    LocalDate.parse(value, DateTimeFormatter.BASIC_ISO_DATE);
+                    return -1;
+                }
                 boolean utc = value.endsWith("Z");
                 ZoneId zone = CAMPUS_ZONE;
                 if (utc) {

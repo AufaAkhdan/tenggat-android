@@ -50,14 +50,15 @@ final class CalendarSync {
 
     static boolean connect(Context context, URI uri) {
         SharedPreferences settings = preferences(context);
-        if (!uri.toString().equals(settings.getString(LINK, ""))) {
+        // Keep the first link for offline retries. Replace an existing link only
+        // when its replacement and the corresponding tasks can be saved together.
+        if (!settings.contains(LINK)) {
             if (!settings.edit().putString(LINK, uri.toString()).remove(LAST_SYNC).remove(STATUS).commit()) {
                 return false;
             }
-            cancelActive();
         }
         ensureJob(context);
-        sync(context, null, () -> {});
+        startSync(context, uri.toString(), null, () -> {});
         return true;
     }
 
@@ -96,9 +97,13 @@ final class CalendarSync {
 
     // This method and the returned cancellation callback run on the main thread.
     static Runnable sync(Context context, Network network, Runnable finished) {
+        String link = active == null ? preferences(context).getString(LINK, "") : active.link;
+        return startSync(context, link, network, finished);
+    }
+
+    private static Runnable startSync(Context context, String link, Network network, Runnable finished) {
         Context app = context.getApplicationContext();
         SharedPreferences settings = preferences(app);
-        String link = settings.getString(LINK, "");
         if (link.isEmpty()) {
             MAIN.post(finished);
             return () -> MAIN.removeCallbacks(finished);
@@ -109,7 +114,7 @@ final class CalendarSync {
             request = active;
         } else {
             cancelActive();
-            request = new Request(link);
+            request = new Request(link, settings.getString(LINK, ""));
             active = request;
             settings.edit().putString(STATUS, "").apply();
             request.future = EXECUTOR.submit(() -> run(app, request, network));
@@ -141,11 +146,13 @@ final class CalendarSync {
         active = null;
         SharedPreferences settings = preferences(context);
         try {
-            if (request.link.equals(settings.getString(LINK, ""))) {
+            if (request.originalLink.equals(settings.getString(LINK, ""))) {
                 if (tasks == null) {
-                    settings.edit().putString(STATUS, "Gagal sinkron. Periksa internet atau ganti tautan kalender.").apply();
+                    settings.edit().putString(STATUS, request.link.equals(request.originalLink)
+                            ? "Gagal sinkron. Periksa internet atau ganti tautan kalender."
+                            : "Tautan baru gagal disinkronkan. Tautan sebelumnya tetap dipakai.").apply();
                 } else {
-                    saveSnapshot(context, tasks, settings);
+                    saveSnapshot(context, tasks, settings, request.link);
                 }
             }
         } catch (IllegalStateException error) {
@@ -155,7 +162,8 @@ final class CalendarSync {
         }
     }
 
-    private static void saveSnapshot(Context context, Map<String, Task> incoming, SharedPreferences settings) {
+    private static void saveSnapshot(Context context, Map<String, Task> incoming,
+            SharedPreferences settings, String link) {
         long now = System.currentTimeMillis();
         TaskStore store = new TaskStore(context);
         List<Task> previous = store.read();
@@ -164,7 +172,7 @@ final class CalendarSync {
         for (Task task : store.readMissingUmbyTasks()) missing.put(task.id, task);
         List<Task> updated = MoodleCalendar.merge(previous, incoming, now, dismissed, missing);
         SharedPreferences.Editor changes = settings.edit()
-                .putLong(LAST_SYNC, now).remove(STATUS);
+                .putString(LINK, link).putLong(LAST_SYNC, now).remove(STATUS);
         if (!store.saveWithMissingUmbyTasks(updated, missing.values(), changes)) {
             throw new IllegalStateException("Gagal menyimpan kalender.");
         }
@@ -189,11 +197,13 @@ final class CalendarSync {
 
     private static final class Request {
         final String link;
+        final String originalLink;
         final List<Runnable> callbacks = new ArrayList<>();
         Future<?> future;
 
-        Request(String link) {
+        Request(String link, String originalLink) {
             this.link = link;
+            this.originalLink = originalLink;
         }
     }
 }

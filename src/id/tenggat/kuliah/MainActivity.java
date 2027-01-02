@@ -3223,11 +3223,15 @@ public final class MainActivity extends Activity {
                             + task.course.trim() + ".", 13, theme.muted, false), 4);
         }
         EditText nameInput = BottomSheets.styledField(this, theme, content,
-                "Nama mata kuliah", CourseNames.get(this, task), 180, false);
+                "Nama mata kuliah", CourseNames.get(this, task), CourseNames.MAX_NAME_LENGTH, false);
 
         Dialog dialog = BottomSheets.create(this, theme, content);
         addWithTopMargin(content, actionButton("Simpan Nama", true, () -> {
             String value = nameInput.getText().toString().trim();
+            if (value.length() > CourseNames.MAX_NAME_LENGTH) {
+                nameInput.setError("Nama mata kuliah maksimal " + CourseNames.MAX_NAME_LENGTH + " karakter.");
+                return;
+            }
             if (value.isEmpty() || UmbyCourseCatalog.isCode(value)) {
                 nameInput.setError("Masukkan nama mata kuliah.");
                 return;

@@ -85,7 +85,7 @@ final class CalendarSync {
         SharedPreferences.Editor settings = preferences(context).edit()
                 .remove(LINK).remove(STATUS).remove(LAST_SYNC)
                 .remove(TaskStore.DISMISSED_UMBY_KEY).remove(TaskStore.MISSING_UMBY_KEY);
-        if (!store.save(remaining, settings)) return false;
+        if (!store.save(remaining, settings, LINK, STATUS, LAST_SYNC)) return false;
         context.getSystemService(JobScheduler.class).cancel(JOB_ID);
         cancelActive();
         for (Task task : previous) {
@@ -173,7 +173,7 @@ final class CalendarSync {
         List<Task> updated = MoodleCalendar.merge(previous, incoming, now, dismissed, missing);
         SharedPreferences.Editor changes = settings.edit()
                 .putString(LINK, link).putLong(LAST_SYNC, now).remove(STATUS);
-        if (!store.saveWithMissingUmbyTasks(updated, missing.values(), changes)) {
+        if (!store.saveWithMissingUmbyTasks(updated, missing.values(), changes, LINK, STATUS, LAST_SYNC)) {
             throw new IllegalStateException("Gagal menyimpan kalender.");
         }
 

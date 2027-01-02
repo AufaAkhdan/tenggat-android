@@ -143,7 +143,7 @@ final class BackupData {
         for (Iterator<String> keys = names.keys(); keys.hasNext();) {
             String key = keys.next();
             if (!isManualKey(key) || key.length() > 100_010) throw invalid();
-            manualNames.put(key, nonEmpty(names.get(key), 180));
+            manualNames.put(key, nonEmpty(names.get(key), CourseNames.MAX_NAME_LENGTH));
         }
 
         JSONObject options = file.getJSONObject("settings");
@@ -216,7 +216,14 @@ final class BackupData {
             saveNames(context, names, before);
             return false;
         }
-        if (store.saveWithMissingUmbyTasks(new ArrayList<>(merged.values()), missing.values(), changes)) return true;
+        List<String> affected = new ArrayList<>();
+        if (replace) {
+            affected.addAll(settings.keySet());
+            affected.add(DailySummary.ENABLED);
+            affected.add(DailySummary.MINUTES);
+        }
+        if (store.saveWithMissingUmbyTasks(new ArrayList<>(merged.values()), missing.values(), changes,
+                affected.toArray(new String[0]))) return true;
         saveNames(context, names, before);
         return false;
     }

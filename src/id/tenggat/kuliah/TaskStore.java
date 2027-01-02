@@ -12,6 +12,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 final class TaskStore {
@@ -37,7 +38,7 @@ final class TaskStore {
     private List<Task> read(String key) {
         try {
             return decode(new JSONArray(preferences.getString(key, "[]")));
-        } catch (JSONException error) {
+        } catch (JSONException | ClassCastException error) {
             throw new IllegalStateException("Data tugas tidak dapat dibaca", error);
         }
     }
@@ -73,22 +74,46 @@ final class TaskStore {
         return save(tasks, changes);
     }
 
-    boolean save(List<Task> tasks, SharedPreferences.Editor changes) {
+    boolean save(List<Task> tasks, SharedPreferences.Editor changes, String... extraKeys) {
         try {
+            Map<String, ?> before = preferences.getAll();
             boolean saved = changes.putString(TASKS_KEY, encode(tasks).toString()).commit();
-            if (saved) DeadlineWidget.refresh(context);
-            return saved;
+            if (!saved) {
+                // SharedPreferences can change in memory even when writing to disk
+                // fails. Only restore task data and keys owned by this operation.
+                SharedPreferences.Editor rollback = preferences.edit();
+                restoreKey(rollback, before, TASKS_KEY);
+                restoreKey(rollback, before, DISMISSED_UMBY_KEY);
+                restoreKey(rollback, before, MISSING_UMBY_KEY);
+                for (String key : extraKeys) restoreKey(rollback, before, key);
+                rollback.apply();
+                return false;
+            }
+            DeadlineWidget.refresh(context);
+            return true;
         } catch (JSONException error) {
             throw new IllegalStateException("Data tugas tidak dapat disiapkan", error);
         }
     }
 
+    @SuppressWarnings("unchecked")
+    private static void restoreKey(SharedPreferences.Editor editor, Map<String, ?> before, String key) {
+        Object value = before.get(key);
+        if (value instanceof String) editor.putString(key, (String) value);
+        else if (value instanceof Set) editor.putStringSet(key, (Set<String>) value);
+        else if (value instanceof Long) editor.putLong(key, (Long) value);
+        else if (value instanceof Boolean) editor.putBoolean(key, (Boolean) value);
+        else if (value instanceof Integer) editor.putInt(key, (Integer) value);
+        else if (value instanceof Float) editor.putFloat(key, (Float) value);
+        else editor.remove(key);
+    }
+
     boolean saveWithMissingUmbyTasks(List<Task> tasks, Collection<Task> missing,
-            SharedPreferences.Editor changes) {
+            SharedPreferences.Editor changes, String... extraKeys) {
         try {
             if (missing.isEmpty()) changes.remove(MISSING_UMBY_KEY);
             else changes.putString(MISSING_UMBY_KEY, encode(missing).toString());
-            return save(tasks, changes);
+            return save(tasks, changes, extraKeys);
         } catch (JSONException error) {
             throw new IllegalStateException("Data tugas UMBY tidak dapat disiapkan", error);
         }
@@ -115,8 +140,12 @@ final class TaskStore {
     }
 
     Set<String> readDismissedUmbyIds() {
-        Set<String> stored = preferences.getStringSet(DISMISSED_UMBY_KEY, Collections.<String>emptySet());
-        return stored == null ? new HashSet<String>() : new HashSet<>(stored);
+        try {
+            Set<String> stored = preferences.getStringSet(DISMISSED_UMBY_KEY, Collections.<String>emptySet());
+            return stored == null ? new HashSet<String>() : new HashSet<>(stored);
+        } catch (ClassCastException error) {
+            throw new IllegalStateException("Daftar tugas yang dihapus tidak dapat dibaca", error);
+        }
     }
 
     boolean addDismissedUmbyIds(Collection<String> ids) {

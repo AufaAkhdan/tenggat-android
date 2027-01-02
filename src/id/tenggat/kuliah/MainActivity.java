@@ -2171,7 +2171,7 @@ public final class MainActivity extends Activity {
         LinearLayout textCol = column();
         textCol.addView(label("Ringkasan Harian", 15, theme.text, true));
         addWithTopMargin(textCol, label(enabled
-                ? "Aktif · " + time + " WIB setiap hari"
+                ? "Aktif · " + time + " setiap hari (waktu HP)"
                 : "Nonaktif sementara", 12, theme.muted, false), 2);
         LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -2208,7 +2208,7 @@ public final class MainActivity extends Activity {
                 preferences().edit().putInt(DailySummary.MINUTES, preset).apply();
                 DailySummary.schedule(this);
                 renderCurrentTab();
-                showSnackbar("Jam ringkasan harian: " + presetLabel + " WIB", null, null);
+                showSnackbar("Jam ringkasan harian: " + presetLabel + " (waktu HP)", null, null);
             });
             LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -2221,7 +2221,7 @@ public final class MainActivity extends Activity {
         customRow.setGravity(Gravity.CENTER_VERTICAL);
         customRow.addView(label("Atau pilih jam lainnya", 12, theme.muted, false),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView chooseTime = label(time + " WIB · Ubah", 12, theme.primary, true);
+        TextView chooseTime = label(time + " · Ubah", 12, theme.primary, true);
         chooseTime.setGravity(Gravity.CENTER);
         chooseTime.setMinimumHeight(dp(36));
         chooseTime.setPadding(dp(10), dp(6), dp(10), dp(6));
@@ -2359,7 +2359,7 @@ public final class MainActivity extends Activity {
             warning.addView(warnText, wtParams);
             addWithTopMargin(content, warning, 10);
 
-            TextView replaceBtn = label("Ya, ganti data", 14, 0xFFFFFFFF, true);
+            TextView replaceBtn = label("Ya, ganti data", 14, theme.onPrimary, true);
             replaceBtn.setGravity(Gravity.CENTER);
             replaceBtn.setMinimumHeight(dp(48));
             replaceBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
@@ -2402,7 +2402,7 @@ public final class MainActivity extends Activity {
             mergeTop.addView(recPill);
             mergeCard.addView(mergeTop);
             addWithTopMargin(mergeCard,
-                    label("Pertahankan tugas di HP jika ID sama, lalu tambahkan tugas baru dari file cadangan.",
+                    label("Tambahkan tugas baru. Tugas dengan ID yang sama dan pengaturan di HP tetap dipakai.",
                             12, theme.muted, false), 4);
             addWithTopMargin(content, mergeCard, 12);
 

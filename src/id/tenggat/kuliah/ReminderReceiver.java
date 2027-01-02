@@ -11,13 +11,14 @@ public final class ReminderReceiver extends BroadcastReceiver {
             DailySummary.deliver(context);
             return;
         }
-        if (!"id.tenggat.kuliah.REMIND".equals(intent.getAction())) {
+        boolean reminder = Reminders.ACTION_REMIND.equals(intent.getAction());
+        if (!reminder) {
             DailySummary.schedule(context);
             DeadlineWidget.schedule(context);
             DeadlineWidget.refresh(context);
         }
         try {
-            Reminders.refresh(context);
+            Reminders.refresh(context, reminder ? intent.getLongExtra(Reminders.EXTRA_ALARM_TIME, -1L) : -1L);
         } catch (IllegalStateException error) {
             Log.e("Tenggat", "Gagal memulihkan pengingat", error);
         }

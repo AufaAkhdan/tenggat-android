@@ -16,6 +16,7 @@ import java.util.Set;
 
 final class TaskStore {
     static final String DISMISSED_UMBY_KEY = "dismissedUmbyIds";
+    static final String MISSING_UMBY_KEY = "missingUmbyTasks";
     private static final String TASKS_KEY = "tasks";
     private final SharedPreferences preferences;
     private final Context context;
@@ -26,8 +27,16 @@ final class TaskStore {
     }
 
     List<Task> read() {
+        return read(TASKS_KEY);
+    }
+
+    List<Task> readMissingUmbyTasks() {
+        return read(MISSING_UMBY_KEY);
+    }
+
+    private List<Task> read(String key) {
         try {
-            return decode(new JSONArray(preferences.getString(TASKS_KEY, "[]")));
+            return decode(new JSONArray(preferences.getString(key, "[]")));
         } catch (JSONException error) {
             throw new IllegalStateException("Data tugas tidak dapat dibaca", error);
         }
@@ -74,7 +83,18 @@ final class TaskStore {
         }
     }
 
-    static JSONArray encode(List<Task> tasks) throws JSONException {
+    boolean saveWithMissingUmbyTasks(List<Task> tasks, Collection<Task> missing,
+            SharedPreferences.Editor changes) {
+        try {
+            if (missing.isEmpty()) changes.remove(MISSING_UMBY_KEY);
+            else changes.putString(MISSING_UMBY_KEY, encode(missing).toString());
+            return save(tasks, changes);
+        } catch (JSONException error) {
+            throw new IllegalStateException("Data tugas UMBY tidak dapat disiapkan", error);
+        }
+    }
+
+    static JSONArray encode(Collection<Task> tasks) throws JSONException {
         JSONArray saved = new JSONArray();
         for (Task task : tasks) {
             JSONObject entry = new JSONObject();

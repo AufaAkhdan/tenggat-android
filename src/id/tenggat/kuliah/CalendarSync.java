@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -81,7 +82,8 @@ final class CalendarSync {
         List<Task> remaining = new ArrayList<>(previous);
         remaining.removeIf(Task::fromUmbyCalendar);
         SharedPreferences.Editor settings = preferences(context).edit()
-                .remove(LINK).remove(STATUS).remove(LAST_SYNC).remove(TaskStore.DISMISSED_UMBY_KEY);
+                .remove(LINK).remove(STATUS).remove(LAST_SYNC)
+                .remove(TaskStore.DISMISSED_UMBY_KEY).remove(TaskStore.MISSING_UMBY_KEY);
         if (!store.save(remaining, settings)) return false;
         context.getSystemService(JobScheduler.class).cancel(JOB_ID);
         cancelActive();
@@ -158,13 +160,14 @@ final class CalendarSync {
         TaskStore store = new TaskStore(context);
         List<Task> previous = store.read();
         Set<String> dismissed = store.readDismissedUmbyIds();
-        List<Task> updated = MoodleCalendar.merge(previous, incoming, now, dismissed);
-        dismissed.retainAll(incoming.keySet());
+        Map<String, Task> missing = new LinkedHashMap<>();
+        for (Task task : store.readMissingUmbyTasks()) missing.put(task.id, task);
+        List<Task> updated = MoodleCalendar.merge(previous, incoming, now, dismissed, missing);
         SharedPreferences.Editor changes = settings.edit()
                 .putLong(LAST_SYNC, now).remove(STATUS);
-        if (dismissed.isEmpty()) changes.remove(TaskStore.DISMISSED_UMBY_KEY);
-        else changes.putStringSet(TaskStore.DISMISSED_UMBY_KEY, dismissed);
-        if (!store.save(updated, changes)) throw new IllegalStateException("Gagal menyimpan kalender.");
+        if (!store.saveWithMissingUmbyTasks(updated, missing.values(), changes)) {
+            throw new IllegalStateException("Gagal menyimpan kalender.");
+        }
 
         Map<String, Long> deadlines = new HashMap<>();
         for (Task task : updated) deadlines.put(task.id, task.deadline);

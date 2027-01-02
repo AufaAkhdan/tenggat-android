@@ -16,7 +16,7 @@ import java.util.concurrent.Executors;
 
 final class CourseNames {
     private static final int MAX_BYTES = 1024 * 1024;
-    private static final int MAX_NAME_LENGTH = 180;
+    static final int MAX_NAME_LENGTH = 180;
     private static final long RETRY_DELAY = 10 * 60_000L;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService LOOKUPS = Executors.newFixedThreadPool(2);

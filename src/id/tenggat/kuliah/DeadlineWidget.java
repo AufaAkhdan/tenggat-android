@@ -36,7 +36,8 @@ public final class DeadlineWidget extends AppWidgetProvider {
     }
 
     static void schedule(Context context) {
-        if (manager(context).getAppWidgetIds(provider(context)).length == 0) return;
+        AppWidgetManager manager = manager(context);
+        if (manager == null || manager.getAppWidgetIds(provider(context)).length == 0) return;
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
         if (scheduler.getPendingJob(JOB_ID) == null) {
             scheduler.schedule(new JobInfo.Builder(JOB_ID, new ComponentName(context, DeadlineWidgetJob.class))
@@ -46,6 +47,7 @@ public final class DeadlineWidget extends AppWidgetProvider {
 
     static void refresh(Context context) {
         AppWidgetManager manager = manager(context);
+        if (manager == null) return;
         int[] ids = manager.getAppWidgetIds(provider(context));
         if (ids.length == 0) return;
         List<Task> upcoming = new ArrayList<>();
@@ -54,9 +56,9 @@ public final class DeadlineWidget extends AppWidgetProvider {
         } catch (IllegalStateException ignored) {
             // Show the empty state while local data is unavailable.
         }
-        upcoming.sort(Comparator.comparingLong(task -> task.deadline));
-        CourseNames.resolve(context, upcoming.subList(0, Math.min(ROWS.length, upcoming.size())));
         long now = System.currentTimeMillis();
+        upcoming.sort(deadlineOrder(now));
+        CourseNames.resolve(context, upcoming.subList(0, Math.min(ROWS.length, upcoming.size())));
         UiTheme theme = UiTheme.resolve(context);
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.deadline_widget);
         boolean dark = theme.isDark;
@@ -116,6 +118,15 @@ public final class DeadlineWidget extends AppWidgetProvider {
         }
     }
 
+    static Comparator<Task> deadlineOrder(long now) {
+        // Fill unused slots with the most recently missed deadlines.
+        return (a, b) -> {
+            boolean past = a.deadline <= now;
+            if (past != (b.deadline <= now)) return past ? 1 : -1;
+            return past ? Long.compare(b.deadline, a.deadline) : Long.compare(a.deadline, b.deadline);
+        };
+    }
+
     private static String clamp(String text, int maxLength) {
         if (text.codePointCount(0, text.length()) <= maxLength) return text;
         return text.substring(0, text.offsetByCodePoints(0, maxLength)) + "…";
@@ -144,8 +155,7 @@ public final class DeadlineWidget extends AppWidgetProvider {
             intent.setAction(ADD_TASK);
         } else {
             intent.setData(new Uri.Builder().scheme("dueku").authority("task").appendPath(task.id).build())
-                    .putExtra(Reminders.EXTRA_TASK_ID, task.id)
-                    .putExtra(Reminders.EXTRA_TASK_GROUP, task.group);
+                    .putExtra(Reminders.EXTRA_TASK_ID, task.id);
         }
         return PendingIntent.getActivity(context, 0, intent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);

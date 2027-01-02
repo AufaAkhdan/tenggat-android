@@ -9,10 +9,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 
-import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
-import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.List;
 
@@ -45,9 +43,11 @@ final class DailySummary {
             manager.cancel(previous);
             previous.cancel();
         }
-        if (!enabled(context)) return;
-
         NotificationManager notifications = context.getSystemService(NotificationManager.class);
+        if (!enabled(context)) {
+            notifications.cancel("daily-summary", 1);
+            return;
+        }
         notifications.createNotificationChannel(new NotificationChannel(CHANNEL, "Ringkasan Harian DueKu",
                 NotificationManager.IMPORTANCE_DEFAULT));
 
@@ -77,8 +77,11 @@ final class DailySummary {
             if (today.toString().equals(prefs.getString(LAST_DELIVERY, ""))) return;
 
             String content = summarize(new TaskStore(context).read(), now);
-            if (content == null) return;
             NotificationManager notifications = context.getSystemService(NotificationManager.class);
+            if (content == null) {
+                notifications.cancel("daily-summary", 1);
+                return;
+            }
             if (!notifications.areNotificationsEnabled()) return;
             NotificationChannel channel = notifications.getNotificationChannel(CHANNEL);
             if (channel == null || channel.getImportance() == NotificationManager.IMPORTANCE_NONE) return;
@@ -106,13 +109,12 @@ final class DailySummary {
         int dueToday = 0;
         int sevenDays = 0;
         Task nearest = null;
-        ZoneId zone = now.getZone();
         long start = now.toInstant().toEpochMilli();
+        long tomorrow = now.toLocalDate().plusDays(1).atStartOfDay(now.getZone()).toInstant().toEpochMilli();
         long end = now.plusDays(7).toInstant().toEpochMilli();
         for (Task task : tasks) {
-            if (task.done) continue;
-            if (Instant.ofEpochMilli(task.deadline).atZone(zone).toLocalDate().equals(now.toLocalDate())) dueToday++;
-            if (task.deadline < start || task.deadline >= end) continue;
+            if (task.done || task.deadline <= start || task.deadline >= end) continue;
+            if (task.deadline < tomorrow) dueToday++;
             sevenDays++;
             if (nearest == null || task.deadline < nearest.deadline) nearest = task;
         }

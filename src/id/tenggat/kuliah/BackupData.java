@@ -18,6 +18,7 @@ import java.io.StringReader;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -34,6 +35,7 @@ final class BackupData {
             Reminders.SCHEDULE_3H_30M, Reminders.SCHEDULE_24H_30M};
 
     final List<Task> tasks;
+    private final List<Task> missingUmbyTasks;
     private final Set<String> dismissed;
     private final Map<String, String> manualNames;
     private final Map<String, String> settings;
@@ -44,9 +46,10 @@ final class BackupData {
         return manualNames.size();
     }
 
-    private BackupData(List<Task> tasks, Set<String> dismissed, Map<String, String> manualNames,
+    private BackupData(List<Task> tasks, List<Task> missingUmbyTasks, Set<String> dismissed, Map<String, String> manualNames,
             Map<String, String> settings, boolean dailyEnabled, int dailyMinutes) {
         this.tasks = tasks;
+        this.missingUmbyTasks = missingUmbyTasks;
         this.dismissed = dismissed;
         this.manualNames = manualNames;
         this.settings = settings;
@@ -65,23 +68,30 @@ final class BackupData {
         settings.put(DailySummary.MINUTES, DailySummary.minutes(context));
 
         List<Task> records = store.read();
+        List<Task> missing = store.readMissingUmbyTasks();
         Set<String> dismissed = store.readDismissedUmbyIds();
         for (Task task : records) dismissed.remove(task.id);
-        JSONArray tasks = TaskStore.encode(records);
-        for (int i = 0; i < tasks.length(); i++) {
-            JSONObject task = tasks.getJSONObject(i);
-            task.remove("notifiedDeadline");
-            task.remove("notifiedLead");
-        }
+        for (Task task : missing) dismissed.remove(task.id);
         JSONObject file = new JSONObject()
                 .put("formatVersion", VERSION)
-                .put("tasks", tasks)
+                .put("tasks", encodeForBackup(records))
                 .put("dismissedUmbyIds", new JSONArray(dismissed))
                 .put("manualCourseNames", new JSONObject(manualNames(context)))
                 .put("settings", settings);
+        if (!missing.isEmpty()) file.put(TaskStore.MISSING_UMBY_KEY, encodeForBackup(missing));
         byte[] bytes = file.toString(2).getBytes(StandardCharsets.UTF_8);
         if (bytes.length > MAX_BYTES) throw new IOException("Cadangan terlalu besar.");
         return bytes;
+    }
+
+    private static JSONArray encodeForBackup(List<Task> records) throws JSONException {
+        JSONArray data = TaskStore.encode(records);
+        for (int i = 0; i < data.length(); i++) {
+            JSONObject task = data.getJSONObject(i);
+            task.remove("notifiedDeadline");
+            task.remove("notifiedLead");
+        }
+        return data;
     }
 
     static void write(Context context, Uri uri, byte[] data) throws IOException {
@@ -115,14 +125,52 @@ final class BackupData {
         if (integer(file.get("formatVersion")) != VERSION) {
             throw new UnsupportedVersion();
         }
-        JSONArray data = file.getJSONArray("tasks");
         Set<String> ids = new HashSet<>();
+        List<Task> tasks = decodeBackupTasks(file.getJSONArray("tasks"), ids, false);
+        List<Task> missing = file.has(TaskStore.MISSING_UMBY_KEY)
+                ? decodeBackupTasks(file.getJSONArray(TaskStore.MISSING_UMBY_KEY), ids, true)
+                : Collections.emptyList();
+        Set<String> dismissed = new HashSet<>();
+        JSONArray removed = file.getJSONArray("dismissedUmbyIds");
+        for (int i = 0; i < removed.length(); i++) {
+            String id = nonEmpty(removed.get(i), 1024);
+            if (!id.startsWith(Task.UMBY_ID_PREFIX) || id.equals(Task.UMBY_ID_PREFIX)
+                    || ids.contains(id) || !dismissed.add(id)) throw invalid();
+        }
+
+        JSONObject names = file.getJSONObject("manualCourseNames");
+        Map<String, String> manualNames = new LinkedHashMap<>();
+        for (Iterator<String> keys = names.keys(); keys.hasNext();) {
+            String key = keys.next();
+            if (!isManualKey(key) || key.length() > 100_010) throw invalid();
+            manualNames.put(key, nonEmpty(names.get(key), CourseNames.MAX_NAME_LENGTH));
+        }
+
+        JSONObject options = file.getJSONObject("settings");
+        Map<String, String> settings = new LinkedHashMap<>();
+        settings.put("profileName", string(options.get("profileName"), 80));
+        settings.put("profileNim", string(options.get("profileNim"), 24));
+        settings.put("profileProgram", string(options.get("profileProgram"), 100));
+        settings.put(UiTheme.PREF_KEY, choice(options.get(UiTheme.PREF_KEY), THEMES));
+        settings.put(Reminders.PREF_SCHEDULE, choice(options.get(Reminders.PREF_SCHEDULE), SCHEDULES));
+        Object enabled = options.has(DailySummary.ENABLED) ? options.get(DailySummary.ENABLED) : false;
+        if (!(enabled instanceof Boolean)) throw invalid();
+        long minutes = options.has(DailySummary.MINUTES)
+                ? integer(options.get(DailySummary.MINUTES)) : DailySummary.DEFAULT_MINUTES;
+        if (minutes < 0 || minutes >= 1440) throw invalid();
+        return new BackupData(tasks, missing, dismissed, manualNames, settings, (Boolean) enabled, (int) minutes);
+    }
+
+    private static List<Task> decodeBackupTasks(JSONArray data, Set<String> ids, boolean umbyOnly)
+            throws IOException, JSONException {
         for (int i = 0; i < data.length(); i++) {
             JSONObject task = data.getJSONObject(i);
-            if (!ids.add(nonEmpty(task.get("id"), 1024))) throw invalid();
-            nonEmpty(task.get("title"), 100_000);
-            string(task.get("course"), 100_000);
-            string(task.get("notes"), 100_000);
+            String id = nonEmpty(task.get("id"), 1024);
+            boolean umby = id.startsWith(Task.UMBY_ID_PREFIX);
+            if (!ids.add(id) || (umbyOnly && !umby) || id.equals(Task.UMBY_ID_PREFIX)) throw invalid();
+            nonEmpty(task.get("title"), umby ? 100_000 : 100);
+            string(task.get("course"), umby ? 100_000 : 80);
+            string(task.get("notes"), 500);
             long deadline = integer(task.get("deadline"));
             if (deadline < -62_135_596_800_000L || deadline > 253_402_300_799_999L) throw invalid();
             for (String key : new String[]{"done", "muted", "group"}) {
@@ -131,33 +179,7 @@ final class BackupData {
             task.remove("notifiedDeadline");
             task.remove("notifiedLead");
         }
-        Set<String> dismissed = new HashSet<>();
-        JSONArray removed = file.getJSONArray("dismissedUmbyIds");
-        for (int i = 0; i < removed.length(); i++) {
-            String id = nonEmpty(removed.get(i), 1024);
-            if (!id.startsWith(Task.UMBY_ID_PREFIX) || ids.contains(id) || !dismissed.add(id)) throw invalid();
-        }
-
-        JSONObject names = file.getJSONObject("manualCourseNames");
-        Map<String, String> manualNames = new LinkedHashMap<>();
-        for (Iterator<String> keys = names.keys(); keys.hasNext();) {
-            String key = keys.next();
-            if (!isManualKey(key) || key.length() > 100_010) throw invalid();
-            manualNames.put(key, nonEmpty(names.get(key), 180));
-        }
-
-        JSONObject options = file.getJSONObject("settings");
-        Map<String, String> settings = new LinkedHashMap<>();
-        for (String key : PROFILE) settings.put(key, string(options.get(key), 200));
-        settings.put(UiTheme.PREF_KEY, choice(options.get(UiTheme.PREF_KEY), THEMES));
-        settings.put(Reminders.PREF_SCHEDULE, choice(options.get(Reminders.PREF_SCHEDULE), SCHEDULES));
-        Object enabled = options.has(DailySummary.ENABLED) ? options.get(DailySummary.ENABLED) : false;
-        if (!(enabled instanceof Boolean)) throw invalid();
-        long minutes = options.has(DailySummary.MINUTES)
-                ? integer(options.get(DailySummary.MINUTES)) : DailySummary.DEFAULT_MINUTES;
-        if (minutes < 0 || minutes >= 1440) throw invalid();
-        return new BackupData(TaskStore.decode(data), dismissed, manualNames, settings,
-                (Boolean) enabled, (int) minutes);
+        return TaskStore.decode(data);
     }
 
     boolean restore(Context context, boolean replace) {
@@ -165,18 +187,26 @@ final class BackupData {
         SharedPreferences.Editor changes = UiTheme.preferences(context).edit();
         Set<String> removed = new HashSet<>(dismissed);
         Map<String, Task> merged = new LinkedHashMap<>();
+        Map<String, Task> missing = new LinkedHashMap<>();
         if (!replace) {
             for (Task task : store.read()) merged.put(task.id, task);
+            for (Task task : store.readMissingUmbyTasks()) missing.put(task.id, task);
             removed.addAll(store.readDismissedUmbyIds());
             removed.removeAll(merged.keySet());
+            removed.removeAll(missing.keySet());
         }
         for (Task task : tasks) {
-            if (!removed.contains(task.id)) merged.putIfAbsent(task.id, task);
+            if (!removed.contains(task.id) && !missing.containsKey(task.id)) merged.putIfAbsent(task.id, task);
+        }
+        for (Task task : missingUmbyTasks) {
+            if (!removed.contains(task.id) && !merged.containsKey(task.id)) missing.putIfAbsent(task.id, task);
         }
         changes.putStringSet(TaskStore.DISMISSED_UMBY_KEY, removed);
-        changes.putBoolean(DailySummary.ENABLED, dailyEnabled).putInt(DailySummary.MINUTES, dailyMinutes);
-        for (Map.Entry<String, String> setting : settings.entrySet()) {
-            changes.putString(setting.getKey(), setting.getValue());
+        if (replace) {
+            changes.putBoolean(DailySummary.ENABLED, dailyEnabled).putInt(DailySummary.MINUTES, dailyMinutes);
+            for (Map.Entry<String, String> setting : settings.entrySet()) {
+                changes.putString(setting.getKey(), setting.getValue());
+            }
         }
 
         Map<String, String> before = manualNames(context);
@@ -186,7 +216,14 @@ final class BackupData {
             saveNames(context, names, before);
             return false;
         }
-        if (store.save(new ArrayList<>(merged.values()), changes)) return true;
+        List<String> affected = new ArrayList<>();
+        if (replace) {
+            affected.addAll(settings.keySet());
+            affected.add(DailySummary.ENABLED);
+            affected.add(DailySummary.MINUTES);
+        }
+        if (store.saveWithMissingUmbyTasks(new ArrayList<>(merged.values()), missing.values(), changes,
+                affected.toArray(new String[0]))) return true;
         saveNames(context, names, before);
         return false;
     }

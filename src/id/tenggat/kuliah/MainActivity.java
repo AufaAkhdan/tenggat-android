@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.app.Dialog;
+import android.app.NotificationManager;
 import android.app.TimePickerDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
@@ -72,10 +73,9 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_PROFILE_PHOTO = 2;
     private static final int REQUEST_EXPORT = 3;
     private static final int REQUEST_IMPORT = 4;
+    private static final int REQUEST_INSTALL_SOURCE = 5;
     private static final ExecutorService BACKUP_IO = Executors.newSingleThreadExecutor();
-    private static final ExecutorService UPDATE_IO = Executors.newSingleThreadExecutor();
-    private static final String UPDATE_CHECK_DAY = "updateCheckDay";
-
+    private static final UpdateSession updates = new UpdateSession();
     private static final int TAB_TASKS = 0;
     private static final int TAB_CALENDAR = 1;
     private static final int TAB_SETTINGS = 2;
@@ -102,10 +102,10 @@ public final class MainActivity extends Activity {
     private final Runnable hideSnackbar = this::dismissSnackbar;
     private final Runnable profilePhotoUpdate = this::refreshProfilePhoto;
     private final Runnable courseUpdate = () -> {
-        for (Map.Entry<TextView, Task> entry : courseLabels.entrySet()) {
-            entry.getKey().setText(courseLabel(entry.getValue()));
+        if (this.activeTab == TAB_TASKS) {
+            if (this.searchQuery.trim().isEmpty()) updateLiveTimes();
+            else renderTaskListOnly();
         }
-        if (this.activeTab == TAB_TASKS) updateLiveTimes();
         if (this.activeTab == TAB_CALENDAR) renderCurrentTab();
     };
     private final SharedPreferences.OnSharedPreferenceChangeListener courseNamesListener =
@@ -187,17 +187,14 @@ public final class MainActivity extends Activity {
     private Dialog activeSheet;
 
     private String pendingDeepLinkTaskId;
-    private boolean pendingDeepLinkGroup;
     private boolean pendingWidgetAdd;
     private boolean foreground;
-    private boolean checkingUpdate;
-    private boolean manualUpdateRequested;
-    private UpdateCheck pendingUpdate;
-    private UpdateCheck lastFoundUpdate;
-
+    private final Runnable updateListener = this::onUpdateChanged;
+    private Runnable refreshUpdateSheet;
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         if (state != null) {
+            if (state.getBoolean("updateSheetOpen", false)) updates.pending = updates.available;
             activeTab = state.getInt("activeTab", TAB_TASKS);
             filter = state.getInt("filter", ALL);
             showGroups = state.getBoolean("showGroups", false);
@@ -246,12 +243,15 @@ public final class MainActivity extends Activity {
         handlePendingDeepLink();
         handler.removeCallbacks(clock);
         handler.post(clock);
-        checkForUpdate(false);
-        presentUpdate();
+        updates.observe(updateListener);
+        if (updates.feedback != null || updates.installRequested || refreshUpdateSheet != null) onUpdateChanged();
+        else presentUpdate();
+        updates.check(getApplicationContext(), false);
     }
 
     @Override protected void onPause() {
         foreground = false;
+        updates.stopObserving(updateListener);
         handler.removeCallbacks(clock);
         preferences().unregisterOnSharedPreferenceChangeListener(prefsListener);
         CourseNames.preferences(this).unregisterOnSharedPreferenceChangeListener(courseNamesListener);
@@ -269,6 +269,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putInt("activeTab", activeTab);
+        state.putBoolean("updateSheetOpen", refreshUpdateSheet != null && activeSheet != null && activeSheet.isShowing());
         state.putInt("filter", filter);
         state.putBoolean("showGroups", showGroups);
         state.putBoolean("searchOpen", searchOpen);
@@ -289,9 +290,16 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == REQUEST_INSTALL_SOURCE) {
+            if (getPackageManager().canRequestPackageInstalls()) restartToUpdate();
+            else showSnackbar("Izin memasang update untuk DueKu belum diaktifkan.", null, null);
+            return;
+        }
         if (request == REQUEST_EXPORT || request == REQUEST_IMPORT) {
             if (result == RESULT_OK && data != null && data.getData() != null) {
-                handleBackupFile(request, data.getData());
+                Uri file = data.getData();
+                if ("content".equals(file.getScheme())) handleBackupFile(request, file);
+                else showSnackbar("Pilih file melalui pemilih dokumen Android.", null, null);
             }
             return;
         }
@@ -317,37 +325,30 @@ public final class MainActivity extends Activity {
         String taskId = intent.getStringExtra(Reminders.EXTRA_TASK_ID);
         if (taskId != null && !taskId.isEmpty()) {
             pendingDeepLinkTaskId = taskId;
-            pendingDeepLinkGroup = intent.getBooleanExtra(Reminders.EXTRA_TASK_GROUP, false);
             intent.removeExtra(Reminders.EXTRA_TASK_ID);
-            intent.removeExtra(Reminders.EXTRA_TASK_GROUP);
         }
     }
 
     private void handlePendingDeepLink() {
-        if (pendingWidgetAdd) {
-            pendingWidgetAdd = false;
-            activeTab = TAB_TASKS;
-            showGroups = false;
-            renderCurrentTab();
-            if (storageReadable) openTaskEditorSheet(null);
-            return;
-        }
-        if (pendingDeepLinkTaskId == null) return;
-        String targetId = pendingDeepLinkTaskId;
-        boolean targetGroup = pendingDeepLinkGroup;
+        if (!pendingWidgetAdd && pendingDeepLinkTaskId == null) return;
+        // onNewIntent can precede onResume after a background sync.
+        dismissActiveSheet();
+        loadTasks();
+        boolean add = pendingWidgetAdd;
+        Task target = add || !storageReadable ? null : taskById(pendingDeepLinkTaskId);
+        pendingWidgetAdd = false;
         pendingDeepLinkTaskId = null;
 
         activeTab = TAB_TASKS;
-        showGroups = targetGroup;
+        showGroups = target != null && target.group;
+        searchOpen = false;
+        searchQuery = "";
         filter = ALL;
         renderCurrentTab();
-
-        for (Task task : tasks) {
-            if (task.id.equals(targetId)) {
-                openTaskDetailSheet(task);
-                break;
-            }
-        }
+        if (!storageReadable) return;
+        if (add) openTaskEditorSheet(null);
+        else if (target != null) openTaskDetailSheet(target);
+        else showSnackbar("Tugas sudah tidak tersedia.", null, null);
     }
 
     private void loadTasks() {
@@ -1155,8 +1156,10 @@ public final class MainActivity extends Activity {
             Task next = findNextUpcomingTask(now);
             if (next == null) {
                 heroTitle.setText("Belum ada tenggat mendatang");
-                heroMeta.setText("Semua tugas " + (showGroups ? "kelompok" : "pribadi")
-                        + " terjadwal sudah aman.");
+                long overdue = tasks.stream()
+                        .filter(task -> task.group == showGroups && !task.done && task.deadline <= now).count();
+                heroMeta.setText(overdue > 0 ? overdue + " tugas sudah melewati tenggat."
+                        : "Semua tugas " + (showGroups ? "kelompok" : "pribadi") + " terjadwal sudah aman.");
                 heroPill.setVisibility(View.GONE);
                 heroProgressFill.setVisibility(View.INVISIBLE);
             } else {
@@ -1269,18 +1272,23 @@ public final class MainActivity extends Activity {
             }
             List<Task> remaining = new ArrayList<>();
             for (Task task : current) {
-                if (targetIds.contains(task.id)) {
+                if (task.done && targetIds.contains(task.id)) {
                     removedSnapshot.add(task);
                     if (task.fromUmbyCalendar()) newlyDismissed.add(task.id);
                 } else {
                     remaining.add(task);
                 }
             }
-            if (removedSnapshot.isEmpty()) return;
+            if (removedSnapshot.isEmpty()) {
+                tasks = current;
+                renderCurrentTab();
+                return;
+            }
 
             Set<String> dismissed = store.readDismissedUmbyIds();
             dismissed.addAll(newlyDismissed);
             if (!store.save(remaining, dismissed)) {
+                renderCurrentTab();
                 showSnackbar("Tugas belum dapat dihapus. Coba lagi.", null, null);
                 return;
             }
@@ -1962,7 +1970,7 @@ public final class MainActivity extends Activity {
 
     private void renderUpdateSettings() {
         LinearLayout updCard = card(theme.surface, theme.border);
-        String versionName = "1.4";
+        String versionName = "—";
         try {
             String pkgVer = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             if (pkgVer != null && !pkgVer.trim().isEmpty()) versionName = pkgVer.trim();
@@ -1974,7 +1982,7 @@ public final class MainActivity extends Activity {
         header.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout headText = column();
         headText.addView(label("Pembaruan Aplikasi", 15, theme.text, true));
-        addWithTopMargin(headText, label(checkingUpdate
+        addWithTopMargin(headText, label(updates.checking
                 ? "Memeriksa rilis di GitHub…"
                 : "Dicek otomatis maks. 1× per hari", 12, theme.muted, false), 2);
         header.addView(headText, new LinearLayout.LayoutParams(
@@ -1985,8 +1993,8 @@ public final class MainActivity extends Activity {
         header.addView(versionPill);
         updCard.addView(header);
 
-        if (lastFoundUpdate != null) {
-            UpdateCheck available = lastFoundUpdate;
+        if (updates.available != null) {
+            UpdateCheck available = updates.available;
             LinearLayout banner = row();
             banner.setGravity(Gravity.CENTER_VERTICAL);
             banner.setPadding(dp(12), dp(12), dp(12), dp(12));
@@ -2003,20 +2011,28 @@ public final class MainActivity extends Activity {
             banner.addView(chev, cp);
             addWithTopMargin(updCard, banner, 10);
         }
+        String prepared = UpdateApk.readyVersion(this);
+        if (prepared != null) {
+            addWithTopMargin(updCard, label(prepared + " siap dipasang", 13, theme.muted, false), 10);
+            TextView install = actionButton("Restart to update", true, this::restartToUpdate);
+            install.setEnabled(!updates.busy());
+            addWithTopMargin(updCard, install, 8);
+        }
 
         LinearLayout checkBtn = row();
         checkBtn.setGravity(Gravity.CENTER);
         checkBtn.setMinimumHeight(dp(46));
         checkBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
         checkBtn.setBackground(UiTheme.ripple(this, theme.surfaceAlt, 12, theme.border, theme.ripple));
-        checkBtn.setClickable(!checkingUpdate);
-        checkBtn.setFocusable(!checkingUpdate);
-        checkBtn.setAlpha(checkingUpdate ? 0.65f : 1f);
+        checkBtn.setAlpha(updates.busy() ? 0.65f : 1f);
         checkBtn.setOnClickListener(view -> {
-            if (!checkingUpdate) checkForUpdate(true);
+            if (updates.busy()) return;
+            showSnackbar("Memeriksa update…", null, null);
+            updates.check(getApplicationContext(), true);
         });
+        checkBtn.setEnabled(!updates.busy());
         checkBtn.addView(UiTheme.iconView(this, R.drawable.ic_sync, theme.text, 16));
-        TextView checkLabel = label(checkingUpdate ? "Memeriksa…" : "Cek update",
+        TextView checkLabel = label(updates.checking ? "Memeriksa…" : "Cek update",
                 14, theme.text, true);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2027,61 +2043,26 @@ public final class MainActivity extends Activity {
         addWithTopMargin(contentContainer, updCard, 12);
     }
 
-    private void checkForUpdate(boolean manual) {
-        long day = LocalDate.now().toEpochDay();
-        if (!manual && preferences().getLong(UPDATE_CHECK_DAY, Long.MIN_VALUE) == day) return;
-        if (manual) {
-            manualUpdateRequested = true;
-            showSnackbar("Memeriksa update…", null, null);
-        }
-        if (checkingUpdate) return;
-        checkingUpdate = true;
-        preferences().edit().putLong(UPDATE_CHECK_DAY, day).apply();
+    private void onUpdateChanged() {
+        if (!foreground) return;
+        boolean install = updates.installRequested;
+        updates.installRequested = false;
         if (activeTab == TAB_SETTINGS) renderCurrentTab();
-        UPDATE_IO.execute(() -> {
-            UpdateCheck release = null;
-            String message;
-            try {
-                String current = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-                UpdateCheck latest = UpdateCheck.fetch();
-                if (latest == null) {
-                    message = "Belum ada rilis stabil di GitHub.";
-                } else if (UpdateCheck.compareVersions(latest.version, current) > 0) {
-                    release = latest;
-                    message = null;
-                } else {
-                    message = "DueKu sudah menggunakan versi terbaru.";
-                }
-            } catch (IOException | JSONException | PackageManager.NameNotFoundException error) {
-                message = "Update belum dapat diperiksa. Cek koneksi internet.";
-            }
-            UpdateCheck result = release;
-            String feedback = message;
-            handler.post(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                checkingUpdate = false;
-                boolean report = manualUpdateRequested;
-                manualUpdateRequested = false;
-                if (result != null) {
-                    lastFoundUpdate = result;
-                    pendingUpdate = result;
-                    if (activeTab == TAB_SETTINGS) renderCurrentTab();
-                    presentUpdate();
-                } else {
-                    if (activeTab == TAB_SETTINGS) renderCurrentTab();
-                    if (report && feedback != null) showSnackbar(feedback, null, null);
-                }
-            });
-        });
+        if (refreshUpdateSheet != null) refreshUpdateSheet.run();
+        if (updates.feedback != null) {
+            if (refreshUpdateSheet == null) showSnackbar(updates.feedback, null, null);
+            updates.feedback = null;
+        }
+        if (install) launchInstaller();
+        else presentUpdate();
     }
 
     private void presentUpdate() {
-        if (!foreground || activeSheet != null || pendingUpdate == null) return;
-        UpdateCheck update = pendingUpdate;
-        pendingUpdate = null;
+        if (!foreground || activeSheet != null || updates.pending == null) return;
+        UpdateCheck update = updates.pending;
+        updates.pending = null;
         showUpdateSheet(update);
     }
-
     private void showUpdateSheet(UpdateCheck update) {
         LinearLayout content = column();
         LinearLayout header = row();
@@ -2106,17 +2087,64 @@ public final class MainActivity extends Activity {
                 13, theme.text, false));
         addWithTopMargin(content, notesBox, 12);
 
+        TextView status = label("", 13, theme.muted, false);
+        addWithTopMargin(content, status, 8);
+        TextView action = actionButton("Unduh pembaruan", true, () -> {});
+        action.setOnClickListener(view -> {
+            if (UpdateApk.readyFor(this, update)) restartToUpdate();
+            else updates.download(getApplicationContext(), update);
+        });
+        addWithTopMargin(content, action, 14);
         Dialog dialog = BottomSheets.create(this, theme, content);
-        addWithTopMargin(content, actionButton("Unduh di GitHub", true, () -> {
-            try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(update.url)));
-                dialog.dismiss();
-            } catch (ActivityNotFoundException error) {
-                showSnackbar("Browser tidak tersedia.", null, null);
-            }
-        }), 14);
         addWithTopMargin(content, actionButton("Nanti", false, dialog::dismiss), 8);
         showSheet(dialog);
+        refreshUpdateSheet = () -> {
+            if (update != updates.available) {
+                dialog.dismiss();
+                return;
+            }
+            boolean ready = UpdateApk.readyFor(this, update);
+            String message = updates.feedback != null ? updates.feedback
+                    : updates.verifying ? "Memeriksa APK sebelum pemasangan…"
+                    : updates.downloading ? "Mengunduh dan memeriksa APK…"
+                    : ready ? "APK siap dipasang."
+                    : update.apk == null ? "APK yang dapat diverifikasi belum tersedia." : "";
+            status.setText(message);
+            status.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
+            action.setText(ready ? "Restart to update" : updates.downloading ? "Mengunduh…" : "Unduh pembaruan");
+            action.setEnabled(!updates.busy() && update.apk != null);
+        };
+        refreshUpdateSheet.run();
+    }
+
+    private void restartToUpdate() {
+        if (updates.busy()) return;
+        if (UpdateApk.readyVersion(this) == null) {
+            onUpdateChanged();
+            showSnackbar("APK belum siap. Unduh pembaruan lagi.", null, null);
+            return;
+        }
+        try {
+            if (!getPackageManager().canRequestPackageInstalls()) {
+                startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.fromParts("package", getPackageName(), null)), REQUEST_INSTALL_SOURCE);
+                return;
+            }
+            updates.verifyBeforeInstall(getApplicationContext());
+        } catch (ActivityNotFoundException | SecurityException error) {
+            showSnackbar("Izin memasang update tidak tersedia.", null, null);
+        }
+    }
+
+    private void launchInstaller() {
+        try {
+            Intent install = new Intent(Intent.ACTION_INSTALL_PACKAGE)
+                    .setDataAndType(UpdateApk.uri(this), UpdateApk.MIME)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(install);
+        } catch (ActivityNotFoundException | SecurityException error) {
+            showSnackbar("Pemasang pembaruan Android tidak tersedia.", null, null);
+        }
     }
 
     private void openBackupPicker(boolean export) {
@@ -2171,7 +2199,7 @@ public final class MainActivity extends Activity {
         LinearLayout textCol = column();
         textCol.addView(label("Ringkasan Harian", 15, theme.text, true));
         addWithTopMargin(textCol, label(enabled
-                ? "Aktif · " + time + " WIB setiap hari"
+                ? "Aktif · " + time + " setiap hari (waktu HP)"
                 : "Nonaktif sementara", 12, theme.muted, false), 2);
         LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -2208,7 +2236,7 @@ public final class MainActivity extends Activity {
                 preferences().edit().putInt(DailySummary.MINUTES, preset).apply();
                 DailySummary.schedule(this);
                 renderCurrentTab();
-                showSnackbar("Jam ringkasan harian: " + presetLabel + " WIB", null, null);
+                showSnackbar("Jam ringkasan harian: " + presetLabel + " (waktu HP)", null, null);
             });
             LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -2221,7 +2249,7 @@ public final class MainActivity extends Activity {
         customRow.setGravity(Gravity.CENTER_VERTICAL);
         customRow.addView(label("Atau pilih jam lainnya", 12, theme.muted, false),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView chooseTime = label(time + " WIB · Ubah", 12, theme.primary, true);
+        TextView chooseTime = label(time + " · Ubah", 12, theme.primary, true);
         chooseTime.setGravity(Gravity.CENTER);
         chooseTime.setMinimumHeight(dp(36));
         chooseTime.setPadding(dp(10), dp(6), dp(10), dp(6));
@@ -2254,7 +2282,7 @@ public final class MainActivity extends Activity {
                 try {
                     BackupData.write(getApplicationContext(), uri, data);
                     backupMessage("Cadangan berhasil diekspor.");
-                } catch (IOException | SecurityException error) {
+                } catch (IOException | RuntimeException error) {
                     backupMessage("File cadangan tidak dapat ditulis.");
                 }
             });
@@ -2359,7 +2387,7 @@ public final class MainActivity extends Activity {
             warning.addView(warnText, wtParams);
             addWithTopMargin(content, warning, 10);
 
-            TextView replaceBtn = label("Ya, ganti data", 14, 0xFFFFFFFF, true);
+            TextView replaceBtn = label("Ya, ganti data", 14, theme.onPrimary, true);
             replaceBtn.setGravity(Gravity.CENTER);
             replaceBtn.setMinimumHeight(dp(48));
             replaceBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
@@ -2402,7 +2430,7 @@ public final class MainActivity extends Activity {
             mergeTop.addView(recPill);
             mergeCard.addView(mergeTop);
             addWithTopMargin(mergeCard,
-                    label("Pertahankan tugas di HP jika ID sama, lalu tambahkan tugas baru dari file cadangan.",
+                    label("Tambahkan tugas baru. Tugas dengan ID yang sama dan pengaturan di HP tetap dipakai.",
                             12, theme.muted, false), 4);
             addWithTopMargin(content, mergeCard, 12);
 
@@ -2435,13 +2463,17 @@ public final class MainActivity extends Activity {
     private void restoreBackup(BackupData backup, boolean replace) {
         dismissActiveSheet();
         try {
-            List<Task> previous = store.read();
             if (!backup.restore(this, replace)) {
                 showSnackbar("Data cadangan belum dapat disimpan.", null, null);
                 return;
             }
             dismissSnackbar();
-            if (replace) for (Task task : previous) Reminders.clearTaskNotification(this, task.id);
+            if (replace) {
+                getSystemService(NotificationManager.class).cancelAll();
+                searchOpen = false;
+                searchQuery = "";
+                filter = ALL;
+            }
             refreshReminders();
             CourseNames.resolve(this, tasks);
             DailySummary.schedule(this);
@@ -2614,7 +2646,9 @@ public final class MainActivity extends Activity {
         dismissActiveSheet();
         activeSheet = dialog;
         dialog.setOnDismissListener(ignored -> {
-            if (activeSheet == dialog) activeSheet = null;
+            if (activeSheet != dialog) return;
+            activeSheet = null;
+            refreshUpdateSheet = null;
             profileSheetAvatar = null;
             profileSheetInitials = null;
             profileSheetChoose = null;
@@ -2625,6 +2659,7 @@ public final class MainActivity extends Activity {
     }
 
     private void dismissActiveSheet() {
+        refreshUpdateSheet = null;
         if (activeSheet != null && activeSheet.isShowing()) {
             activeSheet.dismiss();
         }
@@ -3188,11 +3223,15 @@ public final class MainActivity extends Activity {
                             + task.course.trim() + ".", 13, theme.muted, false), 4);
         }
         EditText nameInput = BottomSheets.styledField(this, theme, content,
-                "Nama mata kuliah", CourseNames.get(this, task), 180, false);
+                "Nama mata kuliah", CourseNames.get(this, task), CourseNames.MAX_NAME_LENGTH, false);
 
         Dialog dialog = BottomSheets.create(this, theme, content);
         addWithTopMargin(content, actionButton("Simpan Nama", true, () -> {
             String value = nameInput.getText().toString().trim();
+            if (value.length() > CourseNames.MAX_NAME_LENGTH) {
+                nameInput.setError("Nama mata kuliah maksimal " + CourseNames.MAX_NAME_LENGTH + " karakter.");
+                return;
+            }
             if (value.isEmpty() || UmbyCourseCatalog.isCode(value)) {
                 nameInput.setError("Masukkan nama mata kuliah.");
                 return;

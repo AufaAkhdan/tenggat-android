@@ -3,6 +3,7 @@ package id.tenggat.kuliah;
 import java.io.IOException;
 import java.net.URI;
 import java.time.DateTimeException;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -12,6 +13,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -74,7 +76,10 @@ final class MoodleCalendar {
                 components.pop();
                 complete = components.isEmpty();
             } else if (event != null && components.size() == 2) {
-                event.put(key, value);
+                int param = key.indexOf(';');
+                String name = (param < 0 ? key : key.substring(0, param)).toUpperCase(Locale.ROOT);
+                // Only date properties need their parameters (e.g. TZID).
+                event.put("DTSTART".equals(name) || "DTEND".equals(name) ? key : name, value);
             }
         }
 
@@ -88,6 +93,11 @@ final class MoodleCalendar {
 
     static List<Task> merge(List<Task> existing, Map<String, Task> calendar, long now,
             Set<String> dismissedIds) {
+        return merge(existing, calendar, now, dismissedIds, new LinkedHashMap<>());
+    }
+
+    static List<Task> merge(List<Task> existing, Map<String, Task> calendar, long now,
+            Set<String> dismissedIds, Map<String, Task> missing) {
         Map<String, Task> remaining = new LinkedHashMap<>(calendar);
         List<Task> result = new ArrayList<>();
         for (Task previous : existing) {
@@ -95,16 +105,27 @@ final class MoodleCalendar {
                 result.add(previous);
                 continue;
             }
+            missing.remove(previous.id);
             Task latest = remaining.remove(previous.id);
             if (latest != null) {
-                boolean sameDeadline = latest.deadline == previous.deadline;
-                result.add(new Task(previous.id, latest.title, latest.course, previous.notes,
-                        latest.deadline, previous.done,
-                        sameDeadline ? previous.notifiedDeadline : -1,
-                        sameDeadline ? previous.notifiedLead : Long.MAX_VALUE,
-                        previous.muted, previous.group, previous.checklist));
+                result.add(withLocalData(latest, previous));
             } else if (previous.deadline <= now) {
                 result.add(previous);
+            } else if (previous.done || previous.muted || previous.group || !previous.notes.isEmpty()
+                    || !previous.checklist.isEmpty() || previous.notifiedDeadline == previous.deadline) {
+                missing.put(previous.id, previous);
+            }
+        }
+        for (Iterator<Task> iterator = missing.values().iterator(); iterator.hasNext();) {
+            Task previous = iterator.next();
+            if (dismissedIds != null && dismissedIds.contains(previous.id)) {
+                iterator.remove();
+                continue;
+            }
+            Task latest = remaining.remove(previous.id);
+            if (latest != null) {
+                result.add(withLocalData(latest, previous));
+                iterator.remove();
             }
         }
         for (Task added : remaining.values()) {
@@ -112,6 +133,14 @@ final class MoodleCalendar {
             if (added.deadline > now) result.add(added);
         }
         return result;
+    }
+
+    private static Task withLocalData(Task latest, Task previous) {
+        boolean sameDeadline = latest.deadline == previous.deadline;
+        return new Task(previous.id, latest.title, latest.course, previous.notes,
+                latest.deadline, previous.done, sameDeadline ? previous.notifiedDeadline : -1,
+                sameDeadline ? previous.notifiedLead : Long.MAX_VALUE,
+                previous.muted, previous.group, previous.checklist);
     }
 
     private static Task toTask(Map<String, String> event) throws IOException {
@@ -136,8 +165,11 @@ final class MoodleCalendar {
             String[] parts = property.getKey().split(";");
             if (!name.equalsIgnoreCase(parts[0])) continue;
             String value = property.getValue();
-            if (value.length() == 8) return -1;
             try {
+                if (value.length() == 8) {
+                    LocalDate.parse(value, DateTimeFormatter.BASIC_ISO_DATE);
+                    return -1;
+                }
                 boolean utc = value.endsWith("Z");
                 ZoneId zone = CAMPUS_ZONE;
                 if (utc) {

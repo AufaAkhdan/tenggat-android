@@ -26,7 +26,8 @@ import java.util.Locale;
 final class Reminders {
     static final String CHANNEL_ID = "tenggat-tugas";
     static final String EXTRA_TASK_ID = "taskId";
-    static final String EXTRA_TASK_GROUP = "taskGroup";
+    static final String ACTION_REMIND = "id.tenggat.kuliah.REMIND";
+    static final String EXTRA_ALARM_TIME = "alarmTime";
     static final String PREF_SCHEDULE = "reminderSchedule";
     static final String SCHEDULE_30M = "30m";
     static final String SCHEDULE_1H = "1h";
@@ -142,11 +143,19 @@ final class Reminders {
     }
 
     static void refresh(Context context) {
+        refresh(context, -1L);
+    }
+
+    static void refresh(Context context, long alarmTime) {
         createChannel(context);
         AlarmManager alarms = context.getSystemService(AlarmManager.class);
-        Intent intent = new Intent(context, ReminderReceiver.class).setAction("id.tenggat.kuliah.REMIND");
-        PendingIntent alarm = PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE);
-        alarms.cancel(alarm);
+        Intent intent = new Intent(context, ReminderReceiver.class).setAction(ACTION_REMIND);
+        PendingIntent previous = PendingIntent.getBroadcast(context, 0, intent,
+                PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE);
+        if (previous != null) {
+            alarms.cancel(previous);
+            previous.cancel();
+        }
         if (!notificationsAllowed(context)) return;
 
         long[] leads = leadsFor(getSchedule(context));
@@ -157,13 +166,14 @@ final class Reminders {
         boolean changed = false;
         for (int index = 0; index < tasks.size(); index++) {
             Task task = tasks.get(index);
-            long dueLead = task.nextDueLead(now, leads);
+            long dueLead = dueLead(task, now, alarmTime, leads);
             if (dueLead > 0) {
                 String detail = formatDeadline(task.deadline);
                 String course = CourseNames.get(context, task);
                 if (!course.isEmpty()) detail = course + " · " + detail;
                 if (task.group) detail = "Tugas kelompok · " + detail;
-                if (notify(context, task.id, task.group, "Tenggat segera · " + task.title, detail)) {
+                String label = now >= task.deadline ? "Tenggat terlewat · " : "Tenggat segera · ";
+                if (notify(context, task.id, label + task.title, detail)) {
                     task = task.withReminderSent(dueLead);
                     tasks.set(index, task);
                     changed = true;
@@ -176,6 +186,8 @@ final class Reminders {
             Log.w("Tenggat", "Status pengiriman pengingat tidak tersimpan");
         }
         if (next == Long.MAX_VALUE) return;
+        intent.putExtra(EXTRA_ALARM_TIME, next);
+        PendingIntent alarm = PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE);
         if (exactAlarmsAllowed(context)) {
             try {
                 alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, alarm);
@@ -187,9 +199,16 @@ final class Reminders {
         alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, alarm);
     }
 
+    static long dueLead(Task task, long now, long alarmTime, long[] leads) {
+        if (alarmTime > 0 && alarmTime < task.deadline && now >= task.deadline && now - task.deadline <= HOUR) {
+            return task.nextDueLead(task.deadline - 1, leads);
+        }
+        return task.nextDueLead(now, leads);
+    }
+
     static boolean sendTest(Context context) {
         clearTaskNotification(context, "test");
-        return notify(context, "test", false, "Tes pengingat DueKu",
+        return notify(context, "test", "Tes pengingat DueKu",
                 "Notifikasi di perangkat ini sudah aktif.");
     }
 
@@ -197,14 +216,15 @@ final class Reminders {
         context.getSystemService(NotificationManager.class).cancel(taskId, NOTIFICATION_ID);
     }
 
-    private static boolean notify(Context context, String tag, boolean isGroup, String title, String detail) {
+    private static boolean notify(Context context, String tag, String title, String detail) {
         if (!notificationsAllowed(context)) return false;
         Intent openApp = new Intent(context, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         if (!"test".equals(tag)) {
-            openApp.putExtra(EXTRA_TASK_ID, tag).putExtra(EXTRA_TASK_GROUP, isGroup);
+            openApp.setData(new Uri.Builder().scheme("dueku").authority("reminder").appendPath(tag).build())
+                    .putExtra(EXTRA_TASK_ID, tag);
         }
-        PendingIntent open = PendingIntent.getActivity(context, tag.hashCode(), openApp,
+        PendingIntent open = PendingIntent.getActivity(context, 0, openApp,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification notification = new Notification.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_reminder)
@@ -213,7 +233,6 @@ final class Reminders {
                 .setStyle(new Notification.BigTextStyle().bigText(detail))
                 .setCategory(Notification.CATEGORY_REMINDER)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
-                .setOnlyAlertOnce(true)
                 .setAutoCancel(true)
                 .setContentIntent(open)
                 .build();

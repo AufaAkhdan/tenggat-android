@@ -2,7 +2,7 @@
 
 **DueKu** is a native Android app for tracking and getting reminded about university assignment deadlines, with automatic **UMBY Moodle e-learning** calendar sync (Universitas Mercu Buana Yogyakarta).
 
-- **Current version:** `1.5` (build `6`, release `v1.5`)
+- **Source version:** `1.5.1` (build `7`)
 - **Package ID:** `id.tenggat.kuliah`
 - **Minimum Android:** Android 8.0 (API 26)
 - **Target Android:** Android 15 (API 35)
@@ -22,7 +22,7 @@
 - **Daily Summary (`Ringkasan Harian`):** Scheduled morning summary notification on its own channel with a pill toggle switch, quick time preset tray (`06.30`, `07.00`, `08.00`, `20.00`), and custom time picker.
 - **Task Checklists & Group Assignees:** Add up to 100 sub-steps per task with a hero progress banner, card badges, optional group assignees (PJ) with initial avatars, and preservation across UMBY calendar sync.
 - **Monthly Calendar & Date Picker (`Kalender Bulanan`):** Interactive month grid inside the **Calendar** tab with urgency dots, daily summary strip, and a Day Bottom Sheet for viewing or creating tasks on a selected date.
-- **GitHub Release Update Check (`Cek Update`):** Daily automatic and manual update checks against GitHub Releases with an inline available-update banner and in-app changelog sheet.
+- **In-app updates (`Cek update`)** check GitHub Releases daily or on demand. DueKu downloads the selected APK and checks its size, SHA-256 digest, package, version and signing certificate. `Restart to update` verifies the file again and opens the Android installer for confirmation.
 - **Local Student Profile:** Store your name, optional student ID (NIM), optional study program, and cropped local profile photo on-device with async loading and in-memory caching.
 
 ---
@@ -31,7 +31,7 @@
 
 Download the latest APK from [GitHub Releases](https://github.com/AufaAkhdan/tenggat-android/releases).
 
-To upgrade from an earlier version (Tenggat 1.1–1.2 or DueKu 1.3–1.4), install the new APK directly over the existing app so your tasks, profile, and connected calendar URL are preserved.
+To upgrade from an earlier version, install the APK signed with the same key over the existing app to keep your tasks, profile, and connected calendar URL.
 
 ### Connecting the UMBY e-learning Calendar
 
@@ -49,7 +49,7 @@ DueKu is built with **Java 8** and the **plain Android SDK** (no Gradle, Android
 
 ```text
 tenggat-android/
-├── AndroidManifest.xml          # Permissions, version (1.5 / build 6), components
+├── AndroidManifest.xml          # Permissions, version and components
 ├── Build-Tenggat.ps1            # Build & sign script (aapt2, javac, d8, zipalign, apksigner)
 ├── res/
 │   ├── drawable/                # Vector XML icons, notification icon, & widget drawables
@@ -75,6 +75,9 @@ tenggat-android/
     ├── UmbyCourseCatalog.java   # Numeric course code detection & catalog title extraction
     ├── UmbyHttp.java            # HTTPS helper without redirects & response size limits
     ├── UpdateCheck.java         # GitHub Releases update checker & version comparator
+    ├── UpdateSession.java       # Shared state across screen and dialog changes
+    ├── UpdateApk.java           # Download and APK verification
+    ├── UpdateApkProvider.java   # Read-only access for the Android installer
     ├── DailySummary.java        # Scheduled morning summary notification helper
     ├── Reminders.java           # AlarmManager, multi-reminder, channel, & deep linking
     ├── ReminderReceiver.java    # Restores alarms, daily summary, & calendar job on boot/time change
@@ -101,10 +104,14 @@ Run `Build-Tenggat.ps1` from PowerShell:
 
 The signed APK is output to `build/DueKu.apk` (`build/` is gitignored). If `build/tenggat-development.p12` already exists, keep it so local APK updates continue using the same signing key.
 
+### Regression checks
+
+Run `tests/Test-DueKu.ps1` with the same three directory arguments and `-AndroidAllJar "<path-to-android-all-api26.jar>"`. The additional Robolectric framework JAR supplies Android JSON and value classes for local JVM tests. The suite checks calendar parsing, task merging, reminder timing, widget order, backup validation and APK verification. Installation, notifications and widget interaction still need an Android device or emulator.
+
 ---
 
 ## Privacy & Security
 
 - All tasks, profile details, photos, and calendar links are stored **100% locally** on-device (`android:allowBackup="false"`).
-- Network traffic is restricted to HTTPS (`android:usesCleartextTraffic="false"`), does not follow automatic redirects, and is locked strictly to `elearning.mercubuana-yogya.ac.id` (calendar/catalog sync) and `api.github.com` (release update checks).
+- Calendar and catalog requests use HTTPS on `elearning.mercubuana-yogya.ac.id`. Update checks use `api.github.com`. APK downloads start at the project's release URL on `github.com` and can follow up to three HTTPS redirects to explicitly permitted GitHub asset hosts. Calendar links and profile data stay out of update requests.
 - The `build/` folder (local APKs and signing keystore) is ignored by Git and never committed.

@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.app.Dialog;
+import android.app.NotificationManager;
 import android.app.TimePickerDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
@@ -104,10 +105,10 @@ public final class MainActivity extends Activity {
     private final Runnable hideSnackbar = this::dismissSnackbar;
     private final Runnable profilePhotoUpdate = this::refreshProfilePhoto;
     private final Runnable courseUpdate = () -> {
-        for (Map.Entry<TextView, Task> entry : courseLabels.entrySet()) {
-            entry.getKey().setText(courseLabel(entry.getValue()));
+        if (this.activeTab == TAB_TASKS) {
+            if (this.searchQuery.trim().isEmpty()) updateLiveTimes();
+            else renderTaskListOnly();
         }
-        if (this.activeTab == TAB_TASKS) updateLiveTimes();
         if (this.activeTab == TAB_CALENDAR) renderCurrentTab();
     };
     private final SharedPreferences.OnSharedPreferenceChangeListener courseNamesListener =
@@ -193,7 +194,6 @@ public final class MainActivity extends Activity {
     private Dialog activeSheet;
 
     private String pendingDeepLinkTaskId;
-    private boolean pendingDeepLinkGroup;
     private boolean pendingWidgetAdd;
     private boolean foreground;
     private boolean checkingUpdate;
@@ -302,7 +302,9 @@ public final class MainActivity extends Activity {
         }
         if (request == REQUEST_EXPORT || request == REQUEST_IMPORT) {
             if (result == RESULT_OK && data != null && data.getData() != null) {
-                handleBackupFile(request, data.getData());
+                Uri file = data.getData();
+                if ("content".equals(file.getScheme())) handleBackupFile(request, file);
+                else showSnackbar("Pilih file melalui pemilih dokumen Android.", null, null);
             }
             return;
         }
@@ -328,37 +330,30 @@ public final class MainActivity extends Activity {
         String taskId = intent.getStringExtra(Reminders.EXTRA_TASK_ID);
         if (taskId != null && !taskId.isEmpty()) {
             pendingDeepLinkTaskId = taskId;
-            pendingDeepLinkGroup = intent.getBooleanExtra(Reminders.EXTRA_TASK_GROUP, false);
             intent.removeExtra(Reminders.EXTRA_TASK_ID);
-            intent.removeExtra(Reminders.EXTRA_TASK_GROUP);
         }
     }
 
     private void handlePendingDeepLink() {
-        if (pendingWidgetAdd) {
-            pendingWidgetAdd = false;
-            activeTab = TAB_TASKS;
-            showGroups = false;
-            renderCurrentTab();
-            if (storageReadable) openTaskEditorSheet(null);
-            return;
-        }
-        if (pendingDeepLinkTaskId == null) return;
-        String targetId = pendingDeepLinkTaskId;
-        boolean targetGroup = pendingDeepLinkGroup;
+        if (!pendingWidgetAdd && pendingDeepLinkTaskId == null) return;
+        // onNewIntent can precede onResume after a background sync.
+        dismissActiveSheet();
+        loadTasks();
+        boolean add = pendingWidgetAdd;
+        Task target = add || !storageReadable ? null : taskById(pendingDeepLinkTaskId);
+        pendingWidgetAdd = false;
         pendingDeepLinkTaskId = null;
 
         activeTab = TAB_TASKS;
-        showGroups = targetGroup;
+        showGroups = target != null && target.group;
+        searchOpen = false;
+        searchQuery = "";
         filter = ALL;
         renderCurrentTab();
-
-        for (Task task : tasks) {
-            if (task.id.equals(targetId)) {
-                openTaskDetailSheet(task);
-                break;
-            }
-        }
+        if (!storageReadable) return;
+        if (add) openTaskEditorSheet(null);
+        else if (target != null) openTaskDetailSheet(target);
+        else showSnackbar("Tugas sudah tidak tersedia.", null, null);
     }
 
     private void loadTasks() {
@@ -1166,8 +1161,10 @@ public final class MainActivity extends Activity {
             Task next = findNextUpcomingTask(now);
             if (next == null) {
                 heroTitle.setText("Belum ada tenggat mendatang");
-                heroMeta.setText("Semua tugas " + (showGroups ? "kelompok" : "pribadi")
-                        + " terjadwal sudah aman.");
+                long overdue = tasks.stream()
+                        .filter(task -> task.group == showGroups && !task.done && task.deadline <= now).count();
+                heroMeta.setText(overdue > 0 ? overdue + " tugas sudah melewati tenggat."
+                        : "Semua tugas " + (showGroups ? "kelompok" : "pribadi") + " terjadwal sudah aman.");
                 heroPill.setVisibility(View.GONE);
                 heroProgressFill.setVisibility(View.INVISIBLE);
             } else {
@@ -1280,18 +1277,23 @@ public final class MainActivity extends Activity {
             }
             List<Task> remaining = new ArrayList<>();
             for (Task task : current) {
-                if (targetIds.contains(task.id)) {
+                if (task.done && targetIds.contains(task.id)) {
                     removedSnapshot.add(task);
                     if (task.fromUmbyCalendar()) newlyDismissed.add(task.id);
                 } else {
                     remaining.add(task);
                 }
             }
-            if (removedSnapshot.isEmpty()) return;
+            if (removedSnapshot.isEmpty()) {
+                tasks = current;
+                renderCurrentTab();
+                return;
+            }
 
             Set<String> dismissed = store.readDismissedUmbyIds();
             dismissed.addAll(newlyDismissed);
             if (!store.save(remaining, dismissed)) {
+                renderCurrentTab();
                 showSnackbar("Tugas belum dapat dihapus. Coba lagi.", null, null);
                 return;
             }
@@ -2333,7 +2335,7 @@ public final class MainActivity extends Activity {
                 try {
                     BackupData.write(getApplicationContext(), uri, data);
                     backupMessage("Cadangan berhasil diekspor.");
-                } catch (IOException | SecurityException error) {
+                } catch (IOException | RuntimeException error) {
                     backupMessage("File cadangan tidak dapat ditulis.");
                 }
             });
@@ -2514,13 +2516,17 @@ public final class MainActivity extends Activity {
     private void restoreBackup(BackupData backup, boolean replace) {
         dismissActiveSheet();
         try {
-            List<Task> previous = store.read();
             if (!backup.restore(this, replace)) {
                 showSnackbar("Data cadangan belum dapat disimpan.", null, null);
                 return;
             }
             dismissSnackbar();
-            if (replace) for (Task task : previous) Reminders.clearTaskNotification(this, task.id);
+            if (replace) {
+                getSystemService(NotificationManager.class).cancelAll();
+                searchOpen = false;
+                searchQuery = "";
+                filter = ALL;
+            }
             refreshReminders();
             CourseNames.resolve(this, tasks);
             DailySummary.schedule(this);

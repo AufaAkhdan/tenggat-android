@@ -92,11 +92,10 @@ final class BottomSheets {
         edit.setPadding(UiTheme.dp(context, 14), UiTheme.dp(context, 11),
                 UiTheme.dp(context, 14), UiTheme.dp(context, 11));
         edit.setBackground(UiTheme.rounded(context, theme.bg, 12, theme.border, 1));
-        edit.setFilters(new InputFilter[]{new InputFilter.LengthFilter(maxLength)});
+        int limit = initialValue == null ? maxLength : Math.max(maxLength, initialValue.length());
+        edit.setFilters(new InputFilter[]{new InputFilter.LengthFilter(limit)});
         edit.setText(initialValue);
-        if (initialValue != null && !initialValue.isEmpty()) {
-            edit.setSelection(initialValue.length());
-        }
+        edit.setSelection(edit.length());
         container.addView(edit, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return edit;

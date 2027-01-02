@@ -134,7 +134,8 @@ final class BackupData {
         JSONArray removed = file.getJSONArray("dismissedUmbyIds");
         for (int i = 0; i < removed.length(); i++) {
             String id = nonEmpty(removed.get(i), 1024);
-            if (!id.startsWith(Task.UMBY_ID_PREFIX) || ids.contains(id) || !dismissed.add(id)) throw invalid();
+            if (!id.startsWith(Task.UMBY_ID_PREFIX) || id.equals(Task.UMBY_ID_PREFIX)
+                    || ids.contains(id) || !dismissed.add(id)) throw invalid();
         }
 
         JSONObject names = file.getJSONObject("manualCourseNames");
@@ -147,7 +148,9 @@ final class BackupData {
 
         JSONObject options = file.getJSONObject("settings");
         Map<String, String> settings = new LinkedHashMap<>();
-        for (String key : PROFILE) settings.put(key, string(options.get(key), 200));
+        settings.put("profileName", string(options.get("profileName"), 80));
+        settings.put("profileNim", string(options.get("profileNim"), 24));
+        settings.put("profileProgram", string(options.get("profileProgram"), 100));
         settings.put(UiTheme.PREF_KEY, choice(options.get(UiTheme.PREF_KEY), THEMES));
         settings.put(Reminders.PREF_SCHEDULE, choice(options.get(Reminders.PREF_SCHEDULE), SCHEDULES));
         Object enabled = options.has(DailySummary.ENABLED) ? options.get(DailySummary.ENABLED) : false;
@@ -163,10 +166,11 @@ final class BackupData {
         for (int i = 0; i < data.length(); i++) {
             JSONObject task = data.getJSONObject(i);
             String id = nonEmpty(task.get("id"), 1024);
-            if (!ids.add(id) || (umbyOnly && !id.startsWith(Task.UMBY_ID_PREFIX))) throw invalid();
-            nonEmpty(task.get("title"), 100_000);
-            string(task.get("course"), 100_000);
-            string(task.get("notes"), 100_000);
+            boolean umby = id.startsWith(Task.UMBY_ID_PREFIX);
+            if (!ids.add(id) || (umbyOnly && !umby) || id.equals(Task.UMBY_ID_PREFIX)) throw invalid();
+            nonEmpty(task.get("title"), umby ? 100_000 : 100);
+            string(task.get("course"), umby ? 100_000 : 80);
+            string(task.get("notes"), 500);
             long deadline = integer(task.get("deadline"));
             if (deadline < -62_135_596_800_000L || deadline > 253_402_300_799_999L) throw invalid();
             for (String key : new String[]{"done", "muted", "group"}) {

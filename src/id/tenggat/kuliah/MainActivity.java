@@ -72,9 +72,11 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_PROFILE_PHOTO = 2;
     private static final int REQUEST_EXPORT = 3;
     private static final int REQUEST_IMPORT = 4;
+    private static final int REQUEST_INSTALL_SOURCE = 5;
     private static final ExecutorService BACKUP_IO = Executors.newSingleThreadExecutor();
     private static final ExecutorService UPDATE_IO = Executors.newSingleThreadExecutor();
     private static final String UPDATE_CHECK_DAY = "updateCheckDay";
+    private static boolean downloadingUpdate;
 
     private static final int TAB_TASKS = 0;
     private static final int TAB_CALENDAR = 1;
@@ -126,6 +128,10 @@ public final class MainActivity extends Activity {
                     handler.post(calendarUpdate);
                 } else if (PROFILE_PHOTO_REVISION.equals(key)) {
                     handler.post(profilePhotoUpdate);
+                } else if (UpdateApk.BUILD.equals(key)) {
+                    handler.post(() -> {
+                        if (this.foreground && this.activeTab == TAB_SETTINGS) renderCurrentTab();
+                    });
                 }
             };
     private final Runnable clock = new Runnable() {
@@ -289,6 +295,11 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == REQUEST_INSTALL_SOURCE) {
+            if (getPackageManager().canRequestPackageInstalls()) restartToUpdate();
+            else showSnackbar("Izin memasang update untuk DueKu belum diaktifkan.", null, null);
+            return;
+        }
         if (request == REQUEST_EXPORT || request == REQUEST_IMPORT) {
             if (result == RESULT_OK && data != null && data.getData() != null) {
                 handleBackupFile(request, data.getData());
@@ -1962,7 +1973,7 @@ public final class MainActivity extends Activity {
 
     private void renderUpdateSettings() {
         LinearLayout updCard = card(theme.surface, theme.border);
-        String versionName = "1.4";
+        String versionName = "—";
         try {
             String pkgVer = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             if (pkgVer != null && !pkgVer.trim().isEmpty()) versionName = pkgVer.trim();
@@ -2002,6 +2013,11 @@ public final class MainActivity extends Activity {
             cp.setMarginStart(dp(8));
             banner.addView(chev, cp);
             addWithTopMargin(updCard, banner, 10);
+        }
+        String prepared = UpdateApk.readyVersion(this);
+        if (prepared != null) {
+            addWithTopMargin(updCard, label(prepared + " siap dipasang", 13, theme.muted, false), 10);
+            addWithTopMargin(updCard, actionButton("Restart to update", true, this::restartToUpdate), 8);
         }
 
         LinearLayout checkBtn = row();
@@ -2106,17 +2122,80 @@ public final class MainActivity extends Activity {
                 13, theme.text, false));
         addWithTopMargin(content, notesBox, 12);
 
-        Dialog dialog = BottomSheets.create(this, theme, content);
-        addWithTopMargin(content, actionButton("Unduh di GitHub", true, () -> {
-            try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(update.url)));
-                dialog.dismiss();
-            } catch (ActivityNotFoundException error) {
-                showSnackbar("Browser tidak tersedia.", null, null);
+        TextView status = label("", 13, theme.muted, false);
+        addWithTopMargin(content, status, 8);
+        TextView action = actionButton("Unduh pembaruan", true, () -> {});
+        updateDownloadControls(update, status, action);
+        action.setOnClickListener(view -> {
+            if (update.version.equals(UpdateApk.readyVersion(this))) {
+                restartToUpdate();
+            } else if (!downloadingUpdate && update.apk != null) {
+                downloadUpdate(update, status, action);
             }
-        }), 14);
+        });
+        addWithTopMargin(content, action, 14);
+        Dialog dialog = BottomSheets.create(this, theme, content);
         addWithTopMargin(content, actionButton("Nanti", false, dialog::dismiss), 8);
         showSheet(dialog);
+    }
+
+    private void updateDownloadControls(UpdateCheck update, TextView status, TextView action) {
+        boolean ready = update.version.equals(UpdateApk.readyVersion(this));
+        String message = ready ? "APK siap dipasang."
+                : downloadingUpdate ? "Mengunduh dan memeriksa APK…"
+                : update.apk == null ? "APK yang dapat diverifikasi belum tersedia." : "";
+        status.setText(message);
+        status.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
+        action.setText(ready ? "Restart to update" : downloadingUpdate ? "Mengunduh…" : "Unduh pembaruan");
+        action.setEnabled(ready || (!downloadingUpdate && update.apk != null));
+    }
+
+    private void downloadUpdate(UpdateCheck update, TextView status, TextView action) {
+        downloadingUpdate = true;
+        updateDownloadControls(update, status, action);
+        Context app = getApplicationContext();
+        UPDATE_IO.execute(() -> {
+            boolean success;
+            try {
+                UpdateApk.prepare(app, update);
+                success = true;
+            } catch (IOException | SecurityException error) {
+                success = false;
+            }
+            boolean prepared = success;
+            handler.post(() -> {
+                downloadingUpdate = false;
+                if (isFinishing() || isDestroyed()) return;
+                updateDownloadControls(update, status, action);
+                if (!prepared) {
+                    status.setText("APK gagal diunduh atau diverifikasi. Coba lagi.");
+                    status.setVisibility(View.VISIBLE);
+                    if (!status.isAttachedToWindow()) showSnackbar(status.getText().toString(), null, null);
+                } else if (activeTab == TAB_SETTINGS) {
+                    renderCurrentTab();
+                }
+            });
+        });
+    }
+
+    private void restartToUpdate() {
+        if (UpdateApk.readyVersion(this) == null) {
+            showSnackbar("APK belum siap. Unduh pembaruan lagi.", null, null);
+            return;
+        }
+        try {
+            if (!getPackageManager().canRequestPackageInstalls()) {
+                startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.fromParts("package", getPackageName(), null)), REQUEST_INSTALL_SOURCE);
+                return;
+            }
+            Intent install = new Intent(Intent.ACTION_INSTALL_PACKAGE)
+                    .setDataAndType(UpdateApk.uri(this), UpdateApk.MIME)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(install);
+        } catch (ActivityNotFoundException | SecurityException error) {
+            showSnackbar("Pemasang pembaruan Android tidak tersedia.", null, null);
+        }
     }
 
     private void openBackupPicker(boolean export) {

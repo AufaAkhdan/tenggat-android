@@ -7,10 +7,13 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application android:label="@string/app_name" android:icon="@mipmap/ic_dueku"
         android:roundIcon="@mipmap/ic_dueku"
         android:theme="@style/AppTheme" android:allowBackup="false" android:usesCleartextTraffic="false">
+        <provider android:name=".UpdateApkProvider" android:authorities="id.tenggat.kuliah.updates"
+            android:exported="false" android:grantUriPermissions="true" />
         <service android:name=".CalendarSyncJob" android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".DeadlineWidgetJob" android:exported="true"

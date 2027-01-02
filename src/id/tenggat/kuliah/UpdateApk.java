@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.Build;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -28,7 +29,9 @@ final class UpdateApk {
     static final String FILE_NAME = "dueku-update.apk";
     static final String MIME = "application/vnd.android.package-archive";
     private static final String VERSION = "preparedUpdateVersion";
-    static final String BUILD = "preparedUpdateBuild";
+    private static final String BUILD = "preparedUpdateBuild";
+    private static final String SIZE = "preparedUpdateSize";
+    private static final String DIGEST = "preparedUpdateDigest";
 
     private UpdateApk() {}
 
@@ -46,11 +49,40 @@ final class UpdateApk {
         try {
             PackageInfo current = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
             long build = settings.getLong(BUILD, -1L);
-            if (build > versionCode(current) && file(context).isFile()) return settings.getString(VERSION, null);
+            File apk = file(context);
+            if (build > versionCode(current) && apk.isFile() && apk.length() == settings.getLong(SIZE, -1L)
+                    && settings.getString(DIGEST, "").matches("[0-9a-f]{64}")) {
+                return settings.getString(VERSION, null);
+            }
         } catch (PackageManager.NameNotFoundException ignored) {
             // The package is unavailable. Leave the staged update untouched.
         }
         return null;
+    }
+
+    static boolean readyFor(Context context, UpdateCheck release) {
+        return release.apk != null && release.version.equals(readyVersion(context))
+                && release.apk.digest.equals(UiTheme.preferences(context).getString(DIGEST, ""));
+    }
+
+    static void forget(Context context) {
+        UiTheme.preferences(context).edit().remove(BUILD).remove(VERSION).remove(SIZE).remove(DIGEST).apply();
+    }
+
+    // Recheck the exact bytes that will be handed to Android, including after
+    // a process restart or a round trip through installation permissions.
+    static void verifyPrepared(Context context) throws IOException {
+        SharedPreferences settings = UiTheme.preferences(context);
+        String version = readyVersion(context);
+        if (version == null) throw new IOException("APK belum siap.");
+        File apk = file(context);
+        try (InputStream input = new FileInputStream(apk)) {
+            checkBytes(input, null, settings.getLong(SIZE, -1L), settings.getString(DIGEST, ""),
+                    System.nanoTime() + 30_000_000_000L);
+        }
+        if (verify(context, apk, version) != settings.getLong(BUILD, -1L)) {
+            throw new IOException("Versi APK berubah.");
+        }
     }
 
     static void prepare(Context context, UpdateCheck release) throws IOException {
@@ -61,7 +93,9 @@ final class UpdateApk {
             long build = verify(context, temporary, release.version);
             Files.move(temporary.toPath(), file(context).toPath(), StandardCopyOption.ATOMIC_MOVE,
                     StandardCopyOption.REPLACE_EXISTING);
-            if (!UiTheme.preferences(context).edit().putString(VERSION, release.version).putLong(BUILD, build).commit()) {
+            if (!UiTheme.preferences(context).edit().putString(VERSION, release.version).putLong(BUILD, build)
+                    .putLong(SIZE, release.apk.size).putString(DIGEST, release.apk.digest).commit()) {
+                forget(context);
                 throw new IOException("Status unduhan tidak dapat disimpan.");
             }
         } finally {
@@ -122,6 +156,11 @@ final class UpdateApk {
 
     static void copyAndVerify(InputStream source, OutputStream output, UpdateCheck.Asset asset, long limit)
             throws IOException {
+        checkBytes(source, output, asset.size, asset.digest, limit);
+    }
+
+    private static void checkBytes(InputStream source, OutputStream output, long length, String checksum, long limit)
+            throws IOException {
         MessageDigest digest;
         try {
             digest = MessageDigest.getInstance("SHA-256");
@@ -132,15 +171,15 @@ final class UpdateApk {
         long size = 0;
         for (int count; (count = source.read(buffer)) != -1;) {
             size += count;
-            if (size > asset.size || System.nanoTime() > limit) throw new IOException("Unduhan di luar batas.");
+            if (size > length || System.nanoTime() > limit) throw new IOException("Unduhan di luar batas.");
             digest.update(buffer, 0, count);
-            output.write(buffer, 0, count);
+            if (output != null) output.write(buffer, 0, count);
         }
         byte[] expected = new byte[32];
         for (int i = 0; i < expected.length; i++) {
-            expected[i] = (byte) Integer.parseInt(asset.digest.substring(i * 2, i * 2 + 2), 16);
+            expected[i] = (byte) Integer.parseInt(checksum.substring(i * 2, i * 2 + 2), 16);
         }
-        if (size != asset.size || !MessageDigest.isEqual(expected, digest.digest())) {
+        if (size != length || !MessageDigest.isEqual(expected, digest.digest())) {
             throw new IOException("Isi APK berbeda dari rilis GitHub.");
         }
     }

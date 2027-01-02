@@ -75,10 +75,7 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_IMPORT = 4;
     private static final int REQUEST_INSTALL_SOURCE = 5;
     private static final ExecutorService BACKUP_IO = Executors.newSingleThreadExecutor();
-    private static final ExecutorService UPDATE_IO = Executors.newSingleThreadExecutor();
-    private static final String UPDATE_CHECK_DAY = "updateCheckDay";
-    private static boolean downloadingUpdate;
-
+    private static final UpdateSession updates = new UpdateSession();
     private static final int TAB_TASKS = 0;
     private static final int TAB_CALENDAR = 1;
     private static final int TAB_SETTINGS = 2;
@@ -129,10 +126,6 @@ public final class MainActivity extends Activity {
                     handler.post(calendarUpdate);
                 } else if (PROFILE_PHOTO_REVISION.equals(key)) {
                     handler.post(profilePhotoUpdate);
-                } else if (UpdateApk.BUILD.equals(key)) {
-                    handler.post(() -> {
-                        if (this.foreground && this.activeTab == TAB_SETTINGS) renderCurrentTab();
-                    });
                 }
             };
     private final Runnable clock = new Runnable() {
@@ -196,14 +189,12 @@ public final class MainActivity extends Activity {
     private String pendingDeepLinkTaskId;
     private boolean pendingWidgetAdd;
     private boolean foreground;
-    private boolean checkingUpdate;
-    private boolean manualUpdateRequested;
-    private UpdateCheck pendingUpdate;
-    private UpdateCheck lastFoundUpdate;
-
+    private final Runnable updateListener = this::onUpdateChanged;
+    private Runnable refreshUpdateSheet;
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         if (state != null) {
+            if (state.getBoolean("updateSheetOpen", false)) updates.pending = updates.available;
             activeTab = state.getInt("activeTab", TAB_TASKS);
             filter = state.getInt("filter", ALL);
             showGroups = state.getBoolean("showGroups", false);
@@ -252,12 +243,15 @@ public final class MainActivity extends Activity {
         handlePendingDeepLink();
         handler.removeCallbacks(clock);
         handler.post(clock);
-        checkForUpdate(false);
-        presentUpdate();
+        updates.observe(updateListener);
+        if (updates.feedback != null || updates.installRequested || refreshUpdateSheet != null) onUpdateChanged();
+        else presentUpdate();
+        updates.check(getApplicationContext(), false);
     }
 
     @Override protected void onPause() {
         foreground = false;
+        updates.stopObserving(updateListener);
         handler.removeCallbacks(clock);
         preferences().unregisterOnSharedPreferenceChangeListener(prefsListener);
         CourseNames.preferences(this).unregisterOnSharedPreferenceChangeListener(courseNamesListener);
@@ -275,6 +269,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putInt("activeTab", activeTab);
+        state.putBoolean("updateSheetOpen", refreshUpdateSheet != null && activeSheet != null && activeSheet.isShowing());
         state.putInt("filter", filter);
         state.putBoolean("showGroups", showGroups);
         state.putBoolean("searchOpen", searchOpen);
@@ -1987,7 +1982,7 @@ public final class MainActivity extends Activity {
         header.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout headText = column();
         headText.addView(label("Pembaruan Aplikasi", 15, theme.text, true));
-        addWithTopMargin(headText, label(checkingUpdate
+        addWithTopMargin(headText, label(updates.checking
                 ? "Memeriksa rilis di GitHub…"
                 : "Dicek otomatis maks. 1× per hari", 12, theme.muted, false), 2);
         header.addView(headText, new LinearLayout.LayoutParams(
@@ -1998,8 +1993,8 @@ public final class MainActivity extends Activity {
         header.addView(versionPill);
         updCard.addView(header);
 
-        if (lastFoundUpdate != null) {
-            UpdateCheck available = lastFoundUpdate;
+        if (updates.available != null) {
+            UpdateCheck available = updates.available;
             LinearLayout banner = row();
             banner.setGravity(Gravity.CENTER_VERTICAL);
             banner.setPadding(dp(12), dp(12), dp(12), dp(12));
@@ -2019,7 +2014,9 @@ public final class MainActivity extends Activity {
         String prepared = UpdateApk.readyVersion(this);
         if (prepared != null) {
             addWithTopMargin(updCard, label(prepared + " siap dipasang", 13, theme.muted, false), 10);
-            addWithTopMargin(updCard, actionButton("Restart to update", true, this::restartToUpdate), 8);
+            TextView install = actionButton("Restart to update", true, this::restartToUpdate);
+            install.setEnabled(!updates.busy());
+            addWithTopMargin(updCard, install, 8);
         }
 
         LinearLayout checkBtn = row();
@@ -2027,14 +2024,15 @@ public final class MainActivity extends Activity {
         checkBtn.setMinimumHeight(dp(46));
         checkBtn.setPadding(dp(14), dp(10), dp(14), dp(10));
         checkBtn.setBackground(UiTheme.ripple(this, theme.surfaceAlt, 12, theme.border, theme.ripple));
-        checkBtn.setClickable(!checkingUpdate);
-        checkBtn.setFocusable(!checkingUpdate);
-        checkBtn.setAlpha(checkingUpdate ? 0.65f : 1f);
+        checkBtn.setAlpha(updates.busy() ? 0.65f : 1f);
         checkBtn.setOnClickListener(view -> {
-            if (!checkingUpdate) checkForUpdate(true);
+            if (updates.busy()) return;
+            showSnackbar("Memeriksa update…", null, null);
+            updates.check(getApplicationContext(), true);
         });
+        checkBtn.setEnabled(!updates.busy());
         checkBtn.addView(UiTheme.iconView(this, R.drawable.ic_sync, theme.text, 16));
-        TextView checkLabel = label(checkingUpdate ? "Memeriksa…" : "Cek update",
+        TextView checkLabel = label(updates.checking ? "Memeriksa…" : "Cek update",
                 14, theme.text, true);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2045,61 +2043,26 @@ public final class MainActivity extends Activity {
         addWithTopMargin(contentContainer, updCard, 12);
     }
 
-    private void checkForUpdate(boolean manual) {
-        long day = LocalDate.now().toEpochDay();
-        if (!manual && preferences().getLong(UPDATE_CHECK_DAY, Long.MIN_VALUE) == day) return;
-        if (manual) {
-            manualUpdateRequested = true;
-            showSnackbar("Memeriksa update…", null, null);
-        }
-        if (checkingUpdate) return;
-        checkingUpdate = true;
-        preferences().edit().putLong(UPDATE_CHECK_DAY, day).apply();
+    private void onUpdateChanged() {
+        if (!foreground) return;
+        boolean install = updates.installRequested;
+        updates.installRequested = false;
         if (activeTab == TAB_SETTINGS) renderCurrentTab();
-        UPDATE_IO.execute(() -> {
-            UpdateCheck release = null;
-            String message;
-            try {
-                String current = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-                UpdateCheck latest = UpdateCheck.fetch();
-                if (latest == null) {
-                    message = "Belum ada rilis stabil di GitHub.";
-                } else if (UpdateCheck.compareVersions(latest.version, current) > 0) {
-                    release = latest;
-                    message = null;
-                } else {
-                    message = "DueKu sudah menggunakan versi terbaru.";
-                }
-            } catch (IOException | JSONException | PackageManager.NameNotFoundException error) {
-                message = "Update belum dapat diperiksa. Cek koneksi internet.";
-            }
-            UpdateCheck result = release;
-            String feedback = message;
-            handler.post(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                checkingUpdate = false;
-                boolean report = manualUpdateRequested;
-                manualUpdateRequested = false;
-                if (result != null) {
-                    lastFoundUpdate = result;
-                    pendingUpdate = result;
-                    if (activeTab == TAB_SETTINGS) renderCurrentTab();
-                    presentUpdate();
-                } else {
-                    if (activeTab == TAB_SETTINGS) renderCurrentTab();
-                    if (report && feedback != null) showSnackbar(feedback, null, null);
-                }
-            });
-        });
+        if (refreshUpdateSheet != null) refreshUpdateSheet.run();
+        if (updates.feedback != null) {
+            if (refreshUpdateSheet == null) showSnackbar(updates.feedback, null, null);
+            updates.feedback = null;
+        }
+        if (install) launchInstaller();
+        else presentUpdate();
     }
 
     private void presentUpdate() {
-        if (!foreground || activeSheet != null || pendingUpdate == null) return;
-        UpdateCheck update = pendingUpdate;
-        pendingUpdate = null;
+        if (!foreground || activeSheet != null || updates.pending == null) return;
+        UpdateCheck update = updates.pending;
+        updates.pending = null;
         showUpdateSheet(update);
     }
-
     private void showUpdateSheet(UpdateCheck update) {
         LinearLayout content = column();
         LinearLayout header = row();
@@ -2127,61 +2090,37 @@ public final class MainActivity extends Activity {
         TextView status = label("", 13, theme.muted, false);
         addWithTopMargin(content, status, 8);
         TextView action = actionButton("Unduh pembaruan", true, () -> {});
-        updateDownloadControls(update, status, action);
         action.setOnClickListener(view -> {
-            if (update.version.equals(UpdateApk.readyVersion(this))) {
-                restartToUpdate();
-            } else if (!downloadingUpdate && update.apk != null) {
-                downloadUpdate(update, status, action);
-            }
+            if (UpdateApk.readyFor(this, update)) restartToUpdate();
+            else updates.download(getApplicationContext(), update);
         });
         addWithTopMargin(content, action, 14);
         Dialog dialog = BottomSheets.create(this, theme, content);
         addWithTopMargin(content, actionButton("Nanti", false, dialog::dismiss), 8);
         showSheet(dialog);
-    }
-
-    private void updateDownloadControls(UpdateCheck update, TextView status, TextView action) {
-        boolean ready = update.version.equals(UpdateApk.readyVersion(this));
-        String message = ready ? "APK siap dipasang."
-                : downloadingUpdate ? "Mengunduh dan memeriksa APK…"
-                : update.apk == null ? "APK yang dapat diverifikasi belum tersedia." : "";
-        status.setText(message);
-        status.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
-        action.setText(ready ? "Restart to update" : downloadingUpdate ? "Mengunduh…" : "Unduh pembaruan");
-        action.setEnabled(ready || (!downloadingUpdate && update.apk != null));
-    }
-
-    private void downloadUpdate(UpdateCheck update, TextView status, TextView action) {
-        downloadingUpdate = true;
-        updateDownloadControls(update, status, action);
-        Context app = getApplicationContext();
-        UPDATE_IO.execute(() -> {
-            boolean success;
-            try {
-                UpdateApk.prepare(app, update);
-                success = true;
-            } catch (IOException | SecurityException error) {
-                success = false;
+        refreshUpdateSheet = () -> {
+            if (update != updates.available) {
+                dialog.dismiss();
+                return;
             }
-            boolean prepared = success;
-            handler.post(() -> {
-                downloadingUpdate = false;
-                if (isFinishing() || isDestroyed()) return;
-                updateDownloadControls(update, status, action);
-                if (!prepared) {
-                    status.setText("APK gagal diunduh atau diverifikasi. Coba lagi.");
-                    status.setVisibility(View.VISIBLE);
-                    if (!status.isAttachedToWindow()) showSnackbar(status.getText().toString(), null, null);
-                } else if (activeTab == TAB_SETTINGS) {
-                    renderCurrentTab();
-                }
-            });
-        });
+            boolean ready = UpdateApk.readyFor(this, update);
+            String message = updates.feedback != null ? updates.feedback
+                    : updates.verifying ? "Memeriksa APK sebelum pemasangan…"
+                    : updates.downloading ? "Mengunduh dan memeriksa APK…"
+                    : ready ? "APK siap dipasang."
+                    : update.apk == null ? "APK yang dapat diverifikasi belum tersedia." : "";
+            status.setText(message);
+            status.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
+            action.setText(ready ? "Restart to update" : updates.downloading ? "Mengunduh…" : "Unduh pembaruan");
+            action.setEnabled(!updates.busy() && update.apk != null);
+        };
+        refreshUpdateSheet.run();
     }
 
     private void restartToUpdate() {
+        if (updates.busy()) return;
         if (UpdateApk.readyVersion(this) == null) {
+            onUpdateChanged();
             showSnackbar("APK belum siap. Unduh pembaruan lagi.", null, null);
             return;
         }
@@ -2191,6 +2130,14 @@ public final class MainActivity extends Activity {
                         Uri.fromParts("package", getPackageName(), null)), REQUEST_INSTALL_SOURCE);
                 return;
             }
+            updates.verifyBeforeInstall(getApplicationContext());
+        } catch (ActivityNotFoundException | SecurityException error) {
+            showSnackbar("Izin memasang update tidak tersedia.", null, null);
+        }
+    }
+
+    private void launchInstaller() {
+        try {
             Intent install = new Intent(Intent.ACTION_INSTALL_PACKAGE)
                     .setDataAndType(UpdateApk.uri(this), UpdateApk.MIME)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -2699,7 +2646,9 @@ public final class MainActivity extends Activity {
         dismissActiveSheet();
         activeSheet = dialog;
         dialog.setOnDismissListener(ignored -> {
-            if (activeSheet == dialog) activeSheet = null;
+            if (activeSheet != dialog) return;
+            activeSheet = null;
+            refreshUpdateSheet = null;
             profileSheetAvatar = null;
             profileSheetInitials = null;
             profileSheetChoose = null;
@@ -2710,6 +2659,7 @@ public final class MainActivity extends Activity {
     }
 
     private void dismissActiveSheet() {
+        refreshUpdateSheet = null;
         if (activeSheet != null && activeSheet.isShowing()) {
             activeSheet.dismiss();
         }
